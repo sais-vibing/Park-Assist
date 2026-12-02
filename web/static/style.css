@@ -1,0 +1,60 @@
+/* Park Assist shared styles. Brand rules (docs/brand_kit, brand book "Balance" page):
+   60% black background, 25% yellow text (#FFEC00), 10% yellow logo (#FFF200).
+   The brand has no other colours, so slot states are told apart by SHAPE and
+   TEXT as well as colour: solid yellow = free, hatched dark = taken, dashed = unknown. */
+
+:root {
+  --bg: #000000;
+  --text: #ffec00;
+  --logo: #fff200;
+  --dim: #8a8400;          /* muted yellow for secondary text (still readable on black) */
+  --panel: #141400;        /* slightly lifted black for cards */
+  --radius: 14px;
+  /* The brand book does not name a typeface, so we use the phone's own clean sans. */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  line-height: 1.4;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* Yellow top bar holding the logo. The logo SVG has its own #FFEC00 background,
+   so the bar uses the same colour and the two blend seamlessly. */
+.topbar { background: #ffec00; padding: 10px 16px; }
+.topbar img { display: block; height: 44px; width: auto; max-width: 100%; }
+
+main { max-width: 560px; margin: 0 auto; padding: 16px; }
+
+h1 { font-size: 1.5rem; margin: 4px 0 2px; letter-spacing: -0.01em; }
+.sub { color: var(--dim); margin: 0 0 16px; font-size: 0.95rem; }
+
+/* Pill: small status label (connection, FPS, freshness). */
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 2px solid var(--text); border-radius: 999px;
+  padding: 4px 12px; font-size: 0.85rem; font-weight: 600;
+}
+.pill.ok { background: var(--text); color: #000; }
+.pill.bad { border-style: dashed; }
+
+button, .button {
+  font: inherit; font-weight: 700; cursor: pointer;
+  border-radius: var(--radius); border: 3px solid var(--text);
+  background: var(--bg); color: var(--text);
+  min-height: 52px; padding: 10px 16px;
+  touch-action: manipulation;
+}
+button:focus-visible, .button:focus-visible, input:focus-visible {
+  outline: 3px solid #fff; outline-offset: 2px;
+}
+.primary { background: var(--text); color: #000; }

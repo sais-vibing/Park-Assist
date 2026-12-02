@@ -1,0 +1,36 @@
+# --- Secrets & local config (never commit) ---
+.env
+!.env.example
+*.pem
+*.key
+*.crt
+
+# --- Python env & caches ---
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Runtime data: SQLite (+WAL files), plate crops, local TLS certs, QR png ---
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# --- AI models (Pass 2) and raw footage: big and/or private ---
+models/*.onnx
+models/*.pt
+*.mp4
+*.mov
+*.avi
+*.mkv
+
+# --- OS / editor noise ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
