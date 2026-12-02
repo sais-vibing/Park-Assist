@@ -14,7 +14,7 @@ Anyone must understand this repo in 2 minutes. So:
 4. **Sessions:** one active session per plate (code check + partial unique index). Duplicate entry, unmatched exit, exit-before-entry, invalid plate -> Review Queue.
 5. **Idempotency:** `event_uuid` is unique; a retry returns the original result and changes nothing.
 6. **Duration:** exact integer seconds, requires `exit_at >= entry_at` (works across midnight).
-7. **Heartbeat:** slot camera silent for >10 s, or server just restarted -> every bay is `unknown`. Never show a stale `available`.
+7. **Heartbeat:** slot camera silent for >10 s, or server just restarted -> every bay is `unknown`. A single bay not reported for >10 s is also `unknown`. Never show a stale `available`.
 8. **Latest frame only:** `camera_buffer` keeps the newest JPEG per role and overwrites; nothing queues, nothing is written to disk.
 9. **SQLite:** WAL, `synchronous=NORMAL`, `busy_timeout=5000`, `foreign_keys=ON`, writes in `BEGIN IMMEDIATE`. One connection per request. DB lives outside OneDrive.
 10. **Public privacy:** `GET /api/v1/public/slots` is `Cache-Control: no-store` and contains NO plates, camera URLs, tokens or staff controls.

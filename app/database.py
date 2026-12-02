@@ -177,15 +177,19 @@ def public_slots(conn: sqlite3.Connection, now: datetime) -> dict:
     ).fetchone()
     fresh = rules.heartbeat_is_fresh(cam["last_heartbeat_at"] if cam else None, now)
     rows = conn.execute(
-        "SELECT s.code, s.side, s.position, c.state FROM slots s"
+        "SELECT s.code, s.side, s.position, c.state, c.updated_at FROM slots s"
         " JOIN slot_current c ON c.slot_id = s.id ORDER BY s.code"
     ).fetchall()
+    # Why per-bay freshness too: a heartbeat may report only some bays. A bay the
+    # worker has stopped reporting must not keep showing an old 'available'.
     slots = [
         {
             "code": r["code"],
             "side": r["side"],
             "position": r["position"],
-            "state": rules.public_slot_state(r["state"], fresh),
+            "state": rules.public_slot_state(
+                r["state"], fresh and rules.heartbeat_is_fresh(r["updated_at"], now)
+            ),
         }
         for r in rows
     ]

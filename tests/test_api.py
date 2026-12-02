@@ -124,6 +124,24 @@ def test_stale_heartbeat_turns_bays_unknown(client):
     assert body["counts"]["unknown"] == 10
 
 
+def test_bay_not_reported_recently_goes_unknown_even_if_camera_is_alive(client):
+    full = {"slots": {"A3": "available", "A1": "occupied"}}
+    client.post("/api/v1/internal/slots/heartbeat", headers=TOKEN, json=full)
+    conn = sqlite3.connect(client.db_path)  # A3 was last reported long ago
+    conn.execute(
+        "UPDATE slot_current SET updated_at = '2000-01-01T00:00:00+00:00'"
+        " WHERE slot_id = (SELECT id FROM slots WHERE code = 'A3')"
+    )
+    conn.commit()
+    conn.close()
+    client.post("/api/v1/internal/slots/heartbeat", headers=TOKEN, json={"slots": {"A1": "occupied"}})
+    body = client.get("/api/v1/public/slots").json()
+    states = {s["code"]: s["state"] for s in body["slots"]}
+    assert states["A3"] == "unknown"  # never show an old 'available'
+    assert states["A1"] == "occupied"
+    assert body["stale"] is False  # the camera itself is still alive
+
+
 def test_public_endpoint_is_private_by_design(client):
     gate(client, "entry", "MH12AB1234", "2026-12-01T10:00:00+00:00")
     r = client.get("/api/v1/public/slots")

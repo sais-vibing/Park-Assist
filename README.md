@@ -50,7 +50,8 @@ Invoke-RestMethod -Method Post http://localhost:8000/api/v1/internal/slots/heart
   -Body '{"slots":{"A1":"occupied","A2":"available"}}'
 ```
 
-Without a heartbeat in the last 10 seconds every bay honestly reads **unknown**.
+Without a heartbeat in the last 10 seconds every bay honestly reads **unknown**. A real worker should report all 10 bays
+in every heartbeat; a bay that is not reported for 10 seconds also falls back to **unknown**.
 
 ## Where things are
 
