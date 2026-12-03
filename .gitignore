@@ -21,8 +21,10 @@ data/
 *.sqlite*
 
 # --- AI models (Pass 2) and raw footage: big and/or private ---
-models/*.onnx
-models/*.pt
+# Everything in models/ is a downloaded or exported weight file (also in sub-folders).
+models/
+*.onnx
+*.pt
 *.mp4
 *.mov
 *.avi

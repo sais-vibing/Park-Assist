@@ -266,7 +266,7 @@ def test_unknown_slot_code_is_rejected(client):
 
 
 def test_frame_upload_and_latest_frame_wins(client):
-    assert client.get("/api/v1/camera/frame/exit", headers=TOKEN).status_code == 404
+    assert client.get("/api/v1/camera/frame/exit", headers=TOKEN).status_code == 204  # nothing yet
     client.post("/api/v1/camera/frame/exit", headers=TOKEN, content=JPEG + b"1")
     client.post("/api/v1/camera/frame/exit", headers=TOKEN, content=JPEG + b"2")
     r = client.get("/api/v1/camera/frame/exit", headers=TOKEN)

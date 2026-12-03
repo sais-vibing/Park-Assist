@@ -68,6 +68,58 @@ def normalize_plate(raw: str | None) -> str:
     return text
 
 
+# -------------------------------------------------------- slot layout ----
+# A bay outline is 3-8 corner points, each (x, y) between 0 and 1 (fractions of the
+# camera picture, so it works at any resolution).
+Polygon = list[list[float]]
+
+
+def validate_polygon(poly: Polygon) -> None:
+    """Raise ValueError unless this is a sensible bay outline."""
+    if not 3 <= len(poly) <= 8:
+        raise ValueError("a bay needs 3 to 8 corners")
+    if any(len(p) != 2 or not (0 <= p[0] <= 1 and 0 <= p[1] <= 1) for p in poly):
+        raise ValueError("corners must be [x, y] between 0 and 1")
+    twice_area = sum(
+        poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1]
+        for i in range(len(poly))
+    )
+    if abs(twice_area) / 2 < 0.0005:
+        raise ValueError("a bay outline is too small or flat")
+
+
+def _center(poly: Polygon) -> tuple[float, float]:
+    return sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly)
+
+
+def name_slots_by_position(polygons: list[Polygon]) -> dict[str, Polygon]:
+    """Give 10 unnamed bay outlines their names, from where they are on screen.
+
+    The 5 left-most become row A, the 5 right-most row B; within a row the
+    top one is 1 and the bottom one is 5. So you can draw the bays in any order.
+    """
+    if len(polygons) != 10:
+        raise ValueError(f"expected 10 bays, got {len(polygons)}")
+    for poly in polygons:
+        validate_polygon(poly)
+    by_x = sorted(polygons, key=lambda p: _center(p)[0])
+    named = {}
+    for row, group in (("A", by_x[:5]), ("B", by_x[5:])):
+        for number, poly in enumerate(sorted(group, key=lambda p: _center(p)[1]), start=1):
+            named[f"{row}{number}"] = poly
+    return named
+
+
+def default_slot_layout() -> dict[str, Polygon]:
+    """A starting 2x5 facing grid: A1-A5 down the left, B1-B5 down the right."""
+    layout = {}
+    for row, x0, x1 in (("A", 0.08, 0.40), ("B", 0.60, 0.92)):
+        for i in range(5):
+            y0, y1 = 0.10 + i * 0.16, 0.10 + i * 0.16 + 0.14
+            layout[f"{row}{i + 1}"] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    return layout
+
+
 # ------------------------------------------------------------ duration ----
 def duration_seconds(entry_at: str, exit_at: str) -> int:
     """Whole seconds parked. Works across midnight because both times are UTC.

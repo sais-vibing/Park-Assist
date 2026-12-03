@@ -6,6 +6,7 @@ No AI runs inside any route here: workers do the thinking and report results.
 """
 
 import hmac
+import time
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Literal
@@ -36,11 +37,20 @@ class Settings(BaseSettings):
     worker_token: str = "dev-worker-token"
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+def init_state(app: FastAPI) -> None:
+    """Create the settings, frame buffer and database. Must run once before serving.
+
+    `run.py` calls this itself (before starting any server thread, so nothing can
+    arrive early). Under tests, the lifespan below calls it instead.
+    """
     app.state.settings = Settings()
     app.state.frames = CameraBuffer()
     database.init_db(app.state.settings.db_path)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_state(app)
     yield
 
 
@@ -80,6 +90,11 @@ def driver_map() -> FileResponse:
 @app.get("/camera", include_in_schema=False)
 def phone_camera() -> FileResponse:
     return FileResponse(WEB / "camera.html")
+
+
+@app.get("/calibrate", include_in_schema=False)
+def slot_calibrator() -> FileResponse:
+    return FileResponse(WEB / "calibrate.html")  # the page is public; its API calls need the token
 
 
 # ------------------------------------------------------------ public API ----
@@ -130,6 +145,30 @@ def slots_heartbeat(body: SlotHeartbeat, request: Request) -> dict:
     return {"ok": True}
 
 
+@app.get("/api/v1/internal/slots/config", dependencies=[Depends(require_worker_token)])
+def get_slots_config(request: Request, default: bool = False) -> dict:
+    """Bay outlines + config_version. `?default=true` returns a fresh starting grid (not saved)."""
+    if default:
+        return {"config_version": None, "slots": rules.default_slot_layout()}
+    with db(request) as conn:
+        return database.get_slot_config(conn)
+
+
+class SlotLayout(BaseModel):
+    # 10 outlines in ANY order; the server names them A1-A5 / B1-B5 by position.
+    polygons: list[list[list[float]]]
+
+
+@app.put("/api/v1/internal/slots/config", dependencies=[Depends(require_worker_token)])
+def put_slots_config(layout: SlotLayout, request: Request) -> dict:
+    try:
+        named = rules.name_slots_by_position(layout.polygons)
+    except ValueError as err:
+        raise HTTPException(status_code=422, detail=str(err)) from err
+    with db(request) as conn:
+        return database.save_slot_config(conn, named, rules.utc_now())
+
+
 @app.post("/api/v1/camera/frame/{role}", dependencies=[Depends(require_worker_token)])
 async def upload_frame(role: str, request: Request) -> dict:
     """The phone posts raw JPEG bytes here, several times a second."""
@@ -153,10 +192,14 @@ def latest_frame(role: str, request: Request) -> Response:
         raise HTTPException(status_code=404, detail=f"role must be one of {ROLES}")
     latest = request.app.state.frames.latest(role)
     if latest is None:
-        raise HTTPException(status_code=404, detail="no frame received yet")
+        return Response(status_code=204)  # "nothing yet" is normal, not an error
     jpeg, received_at = latest
     return Response(
         jpeg,
         media_type="image/jpeg",
-        headers={"Cache-Control": "no-store", "X-Frame-Received-At": f"{received_at:.3f}"},
+        headers={
+            "Cache-Control": "no-store",
+            # How old the picture is. Workers ignore pictures that are too old.
+            "X-Frame-Age-Seconds": f"{max(0.0, time.time() - received_at):.2f}",
+        },
     )

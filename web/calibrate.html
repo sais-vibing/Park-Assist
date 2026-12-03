@@ -1,0 +1,196 @@
+<!doctype html>
+<!-- Bay calibrator: draw the 10 bay outlines on a picture of the lot.
+     Outlines are saved as fractions (0..1) of the picture, so they fit any resolution.
+     The server names the bays itself (left 5 = A1-A5, right 5 = B1-B5, top to bottom). -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffec00">
+  <title>Park Assist – Bay calibrator</title>
+  <link rel="icon" type="image/svg+xml" href="/static/brand/park-assist-icon-color.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <style>
+    main { max-width: 960px; }
+    .tools { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; margin-bottom: 12px; }
+    .tools button, .tools label.button { font-size: 0.95rem; min-height: 48px; display: flex; align-items: center; justify-content: center; text-align: center; }
+    .tools input[type=file] { display: none; }
+    .stage { border: 3px solid var(--text); border-radius: var(--radius); overflow: hidden; background: #111; }
+    canvas { display: block; width: 100%; touch-action: none; cursor: crosshair; }
+    #status { margin: 12px 0; min-height: 1.4em; font-weight: 600; }
+    .help { color: var(--dim); font-size: 0.9rem; margin: 0 0 12px; }
+    .token { margin-top: 14px; font-size: 0.85rem; color: var(--dim); }
+    .token input { width: 100%; font: inherit; padding: 10px; border-radius: 10px; border: 2px solid var(--dim); background: #000; color: var(--text); margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <img src="/static/brand/park-assist-horizontal-color.svg" alt="Park Assist">
+  </header>
+
+  <main>
+    <h1>Bay calibrator</h1>
+    <p class="help">1. Get a picture of the lot. 2. Auto-place the grid and drag the corners onto the painted bays
+      (drag inside a bay to move it) &ndash; or draw 4 corners per bay by hand. 3. Save.
+      Left column becomes A1&ndash;A5, right column B1&ndash;B5.</p>
+
+    <div class="tools">
+      <button id="refresh">Refresh Snapshot</button>
+      <label class="button">Upload Reference Photo<input id="photo" type="file" accept="image/*"></label>
+      <button id="auto">Auto-Place 2×5 Facing Grid</button>
+      <button id="draw">Draw by hand (4 corners)</button>
+      <button id="undo">Undo / Clear</button>
+      <button id="save" class="primary">Save Layout</button>
+    </div>
+
+    <div class="stage"><canvas id="canvas"></canvas></div>
+    <div id="status" role="status"></div>
+
+    <div class="token" id="tokenBox" hidden>
+      <label>Worker token (ask whoever started the server)
+        <input id="tokenInput" type="password" autocomplete="off" placeholder="paste token">
+      </label>
+    </div>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const canvas = $("canvas"), ctx = canvas.getContext("2d");
+    const GRAB = 22;                        // how close (px) a touch must be to grab a corner
+
+    let image = null;                       // the picture behind the outlines (or null)
+    let bays = [];                          // [{ name: "A1" | "bay 3", pts: [[x, y], ...] }] x,y in 0..1
+    let drawing = null;                     // corners of the bay being drawn by hand, or null
+    let drag = null;                        // what the pointer is moving right now
+
+    // ---- token (same idea as the camera page) ----
+    const params = new URLSearchParams(location.search);
+    if (params.get("token")) {
+      localStorage.setItem("pa_token", params.get("token"));
+      history.replaceState(null, "", location.pathname);
+    }
+    const token = () => localStorage.getItem("pa_token") || "";
+    if (!token()) $("tokenBox").hidden = false;
+    $("tokenInput").addEventListener("change", (e) => localStorage.setItem("pa_token", e.target.value.trim()));
+
+    const say = (text) => ($("status").textContent = text);
+    async function api(path, options = {}) {
+      return fetch(path, { ...options, headers: { "X-Worker-Token": token(), "Content-Type": "application/json" } });
+    }
+
+    // ---- drawing ----
+    function resize() {                     // canvas matches the picture's shape
+      const ratio = image ? image.naturalHeight / image.naturalWidth : 9 / 16;
+      const w = canvas.parentElement.clientWidth, dpr = window.devicePixelRatio || 1;
+      canvas.style.height = w * ratio + "px";
+      canvas.width = w * dpr; canvas.height = w * ratio * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      paint();
+    }
+    const W = () => canvas.clientWidth, H = () => canvas.clientHeight;
+    const toPx = ([x, y]) => [x * W(), y * H()];
+
+    function paint() {
+      ctx.clearRect(0, 0, W(), H());
+      if (image) ctx.drawImage(image, 0, 0, W(), H());
+      else { ctx.fillStyle = "#111"; ctx.fillRect(0, 0, W(), H()); ctx.fillStyle = "#8a8400"; ctx.font = "16px sans-serif"; ctx.fillText("No picture yet: Refresh Snapshot or Upload Reference Photo", 16, 28); }
+      ctx.lineWidth = 2; ctx.font = "bold 16px sans-serif"; ctx.textAlign = "center";
+      for (const bay of bays) {
+        ctx.beginPath(); bay.pts.forEach((p, i) => ctx[i ? "lineTo" : "moveTo"](...toPx(p))); ctx.closePath();
+        ctx.fillStyle = "rgba(255,236,0,0.25)"; ctx.fill(); ctx.strokeStyle = "#ffec00"; ctx.stroke();
+        const [cx, cy] = toPx(center(bay.pts));
+        ctx.fillStyle = "#000"; ctx.fillRect(cx - 22, cy - 12, 44, 24); ctx.fillStyle = "#ffec00"; ctx.fillText(bay.name, cx, cy + 6);
+        for (const p of bay.pts) { const [x, y] = toPx(p); ctx.beginPath(); ctx.arc(x, y, 7, 0, 7); ctx.fillStyle = "#ffec00"; ctx.fill(); ctx.strokeStyle = "#000"; ctx.stroke(); }
+        ctx.strokeStyle = "#ffec00";
+      }
+      if (drawing) {
+        ctx.fillStyle = "#fff"; ctx.strokeStyle = "#fff";
+        drawing.forEach((p, i) => { const [x, y] = toPx(p); ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill(); if (i) { ctx.beginPath(); ctx.moveTo(...toPx(drawing[i - 1])); ctx.lineTo(x, y); ctx.stroke(); } });
+      }
+    }
+    const center = (pts) => [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length];
+    function inside(pts, x, y) {            // is the point (0..1 coords) inside this outline?
+      let hit = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const [xi, yi] = pts[i], [xj, yj] = pts[j];
+        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+      }
+      return hit;
+    }
+
+    // ---- pointer: drag a corner, drag a whole bay, or add a corner when drawing by hand ----
+    const clamp = (v) => Math.min(1, Math.max(0, v));
+    function where(e) { const r = canvas.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width), clamp((e.clientY - r.top) / r.height)]; }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      const [x, y] = where(e);
+      if (drawing) {                        // hand-drawing: each tap is a corner
+        drawing.push([x, y]);
+        if (drawing.length === 4) { bays.push({ name: "bay " + (bays.length + 1), pts: drawing }); drawing = bays.length < 10 ? [] : null; say(bays.length < 10 ? `Bay ${bays.length} done. Tap 4 corners for bay ${bays.length + 1}.` : "All 10 drawn. Press Save Layout."); }
+        paint(); return;
+      }
+      for (const bay of bays) for (const p of bay.pts) {
+        if (Math.hypot((p[0] - x) * W(), (p[1] - y) * H()) < GRAB) { drag = { corner: p }; canvas.setPointerCapture(e.pointerId); return; }
+      }
+      const bay = [...bays].reverse().find((b) => inside(b.pts, x, y));
+      if (bay) { drag = { bay, last: [x, y] }; canvas.setPointerCapture(e.pointerId); }
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const [x, y] = where(e);
+      if (drag.corner) { drag.corner[0] = x; drag.corner[1] = y; }
+      else {                                // move the whole bay, but keep it inside the picture
+        const dx = x - drag.last[0], dy = y - drag.last[1];
+        if (drag.bay.pts.every((p) => p[0] + dx >= 0 && p[0] + dx <= 1 && p[1] + dy >= 0 && p[1] + dy <= 1)) { drag.bay.pts.forEach((p) => { p[0] += dx; p[1] += dy; }); drag.last = [x, y]; }
+      }
+      paint();
+    });
+    canvas.addEventListener("pointerup", () => (drag = null));
+
+    // ---- the picture ----
+    function showImage(url) {
+      const img = new Image();
+      img.onload = () => { image = img; resize(); say("Picture loaded."); };
+      img.src = url;
+    }
+    $("refresh").onclick = async () => {
+      const res = await api("/api/v1/camera/frame/slots");
+      if (res.status === 401) return say("Bad or missing token. Paste it below.") || ($("tokenBox").hidden = false);
+      if (res.status !== 200) return say("No picture from the phone yet. Start 'Slot Monitoring' on the phone, or upload a photo.");  // 204 = none yet
+      showImage(URL.createObjectURL(await res.blob()));
+    };
+    $("photo").onchange = (e) => { if (e.target.files[0]) showImage(URL.createObjectURL(e.target.files[0])); e.target.value = ""; };
+
+    // ---- layouts ----
+    const fromConfig = (slots) => Object.entries(slots).filter(([, pts]) => pts).map(([name, pts]) => ({ name, pts }));
+    $("auto").onclick = async () => {
+      const res = await api("/api/v1/internal/slots/config?default=true");
+      if (!res.ok) return say("Could not get the starting grid (token?).");
+      bays = fromConfig((await res.json()).slots); drawing = null; paint();
+      say("Grid placed. Drag corners (or whole bays) onto the painted bays, then Save Layout.");
+    };
+    $("draw").onclick = () => { bays = []; drawing = []; paint(); say("Tap the 4 corners of one bay. Repeat for 10 bays."); };
+    $("undo").onclick = () => {
+      if (drawing && drawing.length) drawing = []; else if (drawing) { bays.pop(); } else bays = [];
+      paint(); say(drawing ? "Undone." : "Cleared.");
+    };
+    $("save").onclick = async () => {
+      if (bays.length !== 10) return say(`Need exactly 10 bays (you have ${bays.length}).`);
+      const res = await api("/api/v1/internal/slots/config", { method: "PUT", body: JSON.stringify({ polygons: bays.map((b) => b.pts) }) });
+      const body = await res.json();
+      if (!res.ok) return say("Not saved: " + (typeof body.detail === "string" ? body.detail : "check the outlines"));
+      bays = fromConfig(body.slots); drawing = null; paint();
+      say(`Saved! Layout version ${body.config_version}. Workers pick it up within a few seconds.`);
+    };
+
+    // ---- start: show the saved layout, and try for a snapshot ----
+    window.addEventListener("resize", resize);
+    resize();
+    (async () => {
+      const res = await api("/api/v1/internal/slots/config");
+      if (res.ok) { const c = await res.json(); bays = fromConfig(c.slots); paint(); say(bays.length ? `Saved layout v${c.config_version} loaded.` : "No layout saved yet."); }
+      $("refresh").onclick();
+    })();
+  </script>
+</body>
+</html>

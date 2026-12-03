@@ -20,7 +20,11 @@ Anyone must understand this repo in 2 minutes. So:
 10. **Public privacy:** `GET /api/v1/public/slots` is `Cache-Control: no-store` and contains NO plates, camera URLs, tokens or staff controls.
 11. **No AI in HTTP routes.** Workers (Pass 2) do inference and POST results.
 12. **Secrets:** `.env`, `data/`, certs, models, videos and real plate photos are git-ignored. Never commit them. Worker endpoints need the token (`X-Worker-Token` or `?token=`), compared with `hmac.compare_digest`.
-13. **Camera deps:** use `opencv-python-headless` (Pass 2, to match `fast-alpr`), never `opencv-python`.
+13. **OpenCV:** only `opencv-python-headless` is ever installed, never `opencv-python` (see `precautions.md`).
+14. **Workers talk to the server only over HTTP** (`workers/`: sources, slot_worker, gate_worker). They keep only the newest frame, never guess, and stay silent (no heartbeat) when there is no fresh picture.
+15. **Slot debouncing:** occupied needs 3 frames over >= 1.0 s; available needs 5 frames over >= 2.0 s; heartbeat at least every 2 s while frames flow.
+16. **Plate voting:** >= 3 agreeing valid reads within 2.0 s, then lock until 2.5 s with no plate. Only junk for 3 s -> an "unreadable" event (Review Queue). Events are written to `data/pending_events/` BEFORE posting and reuse one UUID on every retry.
+17. **CI stays light:** `requirements.txt` (server + tests) never contains torch/ultralytics/OpenCV; AI packages live in `requirements-ai.txt`. Tests must not need models.
 
 ## Workflow
 - `ruff check .` and `pytest` must be clean (pytest treats warnings as errors) before every commit.

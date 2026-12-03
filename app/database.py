@@ -5,6 +5,7 @@ Reading order for a newcomer: SCHEMA (the 10 tables) -> connect/write
 do: `record_gate_event` and `apply_slot_heartbeat`.
 """
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -19,10 +20,11 @@ SLOT_CODES = [f"{row}{n}" for row in "AB" for n in range(1, 6)]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS facilities (
-    id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL,
-    timezone    TEXT NOT NULL DEFAULT 'Asia/Kolkata',
-    created_at  TEXT NOT NULL
+    id                    INTEGER PRIMARY KEY,
+    name                  TEXT NOT NULL,
+    timezone              TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+    created_at            TEXT NOT NULL,
+    slot_config_version   INTEGER NOT NULL DEFAULT 0   -- +1 every time the layout is saved
 );
 CREATE TABLE IF NOT EXISTS cameras (
     id                 INTEGER PRIMARY KEY,
@@ -36,7 +38,8 @@ CREATE TABLE IF NOT EXISTS slots (
     facility_id  INTEGER NOT NULL REFERENCES facilities(id),
     code         TEXT NOT NULL UNIQUE,  -- A1..A5, B1..B5
     side         TEXT NOT NULL CHECK (side IN ('left','right')),
-    position     INTEGER NOT NULL       -- 1..5, top to bottom
+    position     INTEGER NOT NULL,      -- 1..5, top to bottom
+    polygon_json TEXT                   -- bay outline from /calibrate: [[x, y], ...] in 0..1
 );
 CREATE TABLE IF NOT EXISTS slot_current (
     slot_id     INTEGER PRIMARY KEY REFERENCES slots(id),
@@ -140,6 +143,10 @@ def init_db(path: str | Path) -> None:
     conn = connect(path)
     try:
         conn.executescript(SCHEMA)
+        _add_column_if_missing(conn, "slots", "polygon_json", "TEXT")  # databases from Pass 1
+        _add_column_if_missing(
+            conn, "facilities", "slot_config_version", "INTEGER NOT NULL DEFAULT 0"
+        )
         now = rules.to_utc_iso(rules.utc_now())
         with write(conn):
             if conn.execute("SELECT COUNT(*) FROM facilities").fetchone()[0] == 0:
@@ -167,6 +174,38 @@ def init_db(path: str | Path) -> None:
             conn.execute("UPDATE cameras SET last_heartbeat_at = NULL")
     finally:
         conn.close()
+
+
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, kind: str) -> None:
+    """Tiny migration: older database files lack columns added in later passes."""
+    if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
+
+# ------------------------------------------------------- slot layout ----
+def get_slot_config(conn: sqlite3.Connection) -> dict:
+    """The saved bay outlines + a version number that changes on every save."""
+    version = conn.execute("SELECT slot_config_version FROM facilities WHERE id = 1").fetchone()[0]
+    rows = conn.execute("SELECT code, polygon_json FROM slots ORDER BY code").fetchall()
+    slots = {r["code"]: json.loads(r["polygon_json"]) if r["polygon_json"] else None for r in rows}
+    return {"config_version": version, "slots": slots}
+
+
+def save_slot_config(conn: sqlite3.Connection, named: dict[str, list], now: datetime) -> dict:
+    """Replace the whole layout and bump config_version (workers reload when it changes)."""
+    with write(conn):
+        for code in SLOT_CODES:
+            poly = named.get(code)
+            conn.execute(
+                "UPDATE slots SET polygon_json = ? WHERE code = ?",
+                (json.dumps(poly) if poly else None, code),
+            )
+        conn.execute("UPDATE facilities SET slot_config_version = slot_config_version + 1")
+        conn.execute(
+            "INSERT INTO audit_log (at, actor, action, detail) VALUES (?, 'calibrator', ?, ?)",
+            (rules.to_utc_iso(now), "slot_layout_saved", f"{len(named)} bays"),
+        )
+    return get_slot_config(conn)
 
 
 # ---------------------------------------------------------- public view ----

@@ -8,12 +8,17 @@ Repo scaffold, strict `.gitignore`, venv + pinned `requirements.txt`, `.env.exam
 - `web/index.html` driver map, `web/camera.html` 3-mode camera
 - Tests: rules, API (WAL, seeds, idempotency, review queue, privacy), camera buffer
 
-## Pass 2: AI workers (next)
-- [ ] Plate worker (`fast-alpr`, `opencv-python-headless`) for entrance/exit frames -> `POST /gate-events`
-- [ ] Bay worker: classify A1–A5 / B1–B5 from the slots frame -> `POST /slots/heartbeat` every ~2 s
-- [ ] Debounce bay flips; confidence thresholds -> Review Queue
-- [ ] Test with recorded clips (kept out of git)
+## Pass 2: AI workers + calibrator ✅
+- `workers/sources.py` (buffer / file / webcam / rtsp), `slot_worker.py` (YOLO26n + SlotDebouncer), `gate_worker.py` (fast-alpr + PlateVoter, offline retry queue)
+- `/calibrate` page + `GET/PUT /api/v1/internal/slots/config` (versioned layout)
+- `run.py` starts and supervises the workers; `requirements-ai.txt` keeps CI light
+- Unit tests need no models (`tests/test_workers.py`)
 
-## Pass 3: staff & operations (later)
+## Next: real-world testing
+- [ ] Phone on a real lot: calibrate bays, check A1-B5 states day and night
+- [ ] Phone/camera at the gate: check plate reads at real distance and speed
+- [ ] Tune thresholds (vehicle confidence, motion gate, debounce) from real footage
+
+## Later: staff & operations
 - [ ] Review Queue UI + staff login (`staff_users`), audit trail
 - [ ] Session list / history views

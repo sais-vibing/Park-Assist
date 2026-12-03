@@ -1,0 +1,19 @@
+# AI worker packages (plates + vehicles). NOT needed for CI or for the server alone.
+#   pip install -r requirements-ai.txt
+-r requirements.txt
+
+fast-alpr[onnx]==0.4.0      # plate detector + OCR (ONNX Runtime, runs on any CPU, any OS)
+ultralytics==8.4.225        # YOLO26 vehicle detector (pulls in PyTorch, ~1 GB, used only to export ONNX)
+opencv-python-headless==5.1.0.95
+
+# !! OpenCV rule: only opencv-python-headless may be installed, never opencv-python.
+# ultralytics lists `opencv-python` as a dependency, so after installing run:
+#     pip uninstall -y opencv-python
+#     pip install --force-reinstall --no-deps opencv-python-headless==5.1.0.95
+# (`pip check` will then say "ultralytics requires opencv-python": that is expected and harmless.)
+# See precautions.md.
+
+# Optional speed-up on Intel laptops/CPUs: OpenVINO instead of plain ONNX Runtime CPU.
+#   pip install "fast-alpr[onnx-openvino]==0.4.0"
+# and export the vehicle model with:  yolo export model=models/yolo26n.pt format=openvino
+# The default above stays 100% cross-platform and needs none of this.
