@@ -70,6 +70,7 @@ img, svg { display: block; }
 .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .badge-live { color: var(--emerald); background: rgb(52 199 123 / .12); }
 .badge-off { color: #AAB2C3; background: rgb(100 112 138 / .2); }
+.badge-preview { color: var(--yellow); background: rgb(255 236 0 / .1); }
 .dir-empty { padding: 32px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--radius); }
 .dir-note { margin-top: 24px; font-size: 13px; text-align: center; }
 
@@ -150,6 +151,8 @@ img, svg { display: block; }
 .fresh.is-live { color: #9FE3BF; }
 .fresh.is-live .dot { background: var(--emerald); box-shadow: 0 0 0 0 rgb(52 199 123 / .6); animation: beat 2s infinite; }
 .fresh.is-stale .dot { background: var(--amber); }
+.fresh.is-preview { color: #FFF39A; }
+.fresh.is-preview .dot { background: var(--yellow); }
 .fresh.is-stale { color: #F5CB73; }
 @keyframes beat { 70% { box-shadow: 0 0 0 7px rgb(52 199 123 / 0); } 100% { box-shadow: 0 0 0 0 rgb(52 199 123 / 0); } }
 

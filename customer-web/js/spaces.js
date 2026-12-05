@@ -1,6 +1,6 @@
 // Spaces: facility directory (/spaces.html) and live bay map (/spaces.html?id=epcet).
 // Reads ONLY public tables (facilities, slots, camera_heartbeats). No plates, no sessions.
-import { connect, isFresh } from './supa.js';
+import { connect, isFresh, isLocalhost } from './supa.js';
 import { carSVG } from './car.js';
 
 const $ = (id) => document.getElementById(id);
@@ -8,6 +8,7 @@ const facilityId = new URLSearchParams(location.search).get('id');
 
 const state = {
   db: null,            // Supabase client, or null in preview mode
+  mode: 'live',        // 'live' | 'preview' (localhost sample data) | 'offline' (public host, no config)
   facilities: [],
   slots: [],           // { id, facility_id, row_label, position, status, updated_at }
   heartbeats: {},      // role -> { role, facility_id, last_seen_at, is_active }
@@ -29,6 +30,13 @@ function previewData() {
     s.status = s.status === 'occupied' ? 'available' : 'occupied';
     render();
   }, 7000);
+}
+
+// Public host but no Supabase config yet: list the facility, show every bay as unknown, invent nothing.
+function offlineData() {
+  state.facilities = [{ id: 'epcet', name: 'EPCET', subtitle: 'East Point College of Engineering', city: 'Bengaluru', total_slots: 10, is_active: true }];
+  state.slots = ['A', 'B'].flatMap((r) => [1, 2, 3, 4, 5].map((p) => ({ id: `${r}${p}`, facility_id: 'epcet', row_label: r, position: p, status: 'unknown' })));
+  state.heartbeats = {};
 }
 
 // ---------------- Live data ----------------
@@ -87,10 +95,13 @@ function renderDirectory() {
   $('dirList').innerHTML = list.length ? list.map((f) => {
     const c = counts(f.id);
     const live = slotsFresh(f.id);
+    const badge = state.mode === 'preview' ? ['badge-preview', 'Preview']
+      : state.mode === 'offline' ? ['badge-off', 'Not connected']
+        : live ? ['badge-live', 'Live'] : ['badge-off', 'Camera offline'];
     return `<li><a class="fac-card" href="spaces.html?id=${encodeURIComponent(f.id)}">
       <span class="fac-icon" aria-hidden="true">${esc(f.name.slice(0, 2))}</span>
       <span class="fac-main">
-        <span class="fac-title">${esc(f.name)} <span class="badge ${live ? 'badge-live' : 'badge-off'}">${live ? 'Live' : 'Camera offline'}</span></span>
+        <span class="fac-title">${esc(f.name)} <span class="badge ${badge[0]}">${badge[1]}</span></span>
         <span class="fac-sub">${esc(f.subtitle)}${f.city ? ', ' + esc(f.city) : ''}</span>
       </span>
       <span class="fac-count"><b>${live ? c.available : '–'}<span> / ${f.total_slots || c.total}</span></b><small>Available</small></span>
@@ -137,14 +148,18 @@ function renderMap() {
   const hb = state.heartbeats.slots;
   const fresh = $('fresh');
   const live = slotsFresh(fac.id);
-  fresh.className = `fresh ${live ? 'is-live' : 'is-stale'}`;
-  fresh.lastElementChild.textContent = !state.db
-    ? 'Preview data · connect Supabase to go live'
-    : live
+  fresh.className = `fresh ${state.mode === 'preview' ? 'is-preview' : live ? 'is-live' : 'is-stale'}`;
+  fresh.lastElementChild.textContent = state.mode === 'preview'
+    ? 'Preview data (localhost only) · connect Supabase to go live'
+    : state.mode === 'offline'
+      ? 'Live service not connected · bays show Unknown'
+      : live
       ? `Live · camera checked in ${ago(hb.last_seen_at)}`
       : 'Camera offline for over 10 s · bays show Unknown';
-  $('lotMsg').hidden = live;
-  $('lotMsg').textContent = 'The bay camera is not reporting right now, so we show every bay as Unknown instead of guessing.';
+  $('lotMsg').hidden = live || state.mode === 'preview';
+  $('lotMsg').textContent = state.mode === 'offline'
+    ? 'Live data is not connected yet, so every bay shows Unknown instead of guessing.'
+    : 'The bay camera is not reporting right now, so we show every bay as Unknown instead of guessing.';
 }
 
 function render() {
@@ -160,9 +175,13 @@ function render() {
   if (state.db) {
     try { await loadLive(); subscribe(); }
     catch { state.facilities = []; $('lotMsg').hidden = false; $('lotMsg').textContent = 'Could not reach the live service. Retrying…'; setTimeout(() => location.reload(), 15_000); }
-  } else {
+  } else if (isLocalhost) {
+    state.mode = 'preview';
     previewData();
     document.querySelectorAll('[data-mode-badge]').forEach((b) => { b.hidden = false; b.textContent = 'Preview data'; });
+  } else {
+    state.mode = 'offline';
+    offlineData();
   }
   render();
   setInterval(render, 1000); // staleness must flip to Unknown even when no events arrive

@@ -28,6 +28,9 @@ export async function connect() {
   }
 }
 
+// Sample data is only ever shown on localhost. A public deployment without config shows Unknown, never invented bays.
+export const isLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+
 // A camera that has not checked in for more than 10 s is treated as offline:
 // every bay then reads "unknown". We never show a stale "available".
 export const STALE_MS = 10_000;
