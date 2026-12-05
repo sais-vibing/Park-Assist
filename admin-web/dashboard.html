@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Operations · Park Assist</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body class="app-page">
+  <div class="app" id="app" hidden>
+    <!-- ===== Sidebar ===== -->
+    <aside class="side" aria-label="Main navigation">
+      <a class="side-logo" href="dashboard.html" aria-label="Park Assist Operations"><img src="assets/logo-horizontal-yellow.svg" alt="Park Assist" width="128" height="50"></a>
+      <nav class="side-nav">
+        <button class="nav-item is-active" data-view="parking">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Parking spaces</span>
+        </button>
+        <button class="nav-item" data-view="camera">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></svg>
+          <span>Camera</span>
+        </button>
+        <button class="nav-item" data-view="sessions">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span>Sessions</span>
+        </button>
+        <button class="nav-item" data-view="review">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/></svg>
+          <span>Review Queue</span><b class="nav-badge" data-review-count hidden>0</b>
+        </button>
+      </nav>
+      <div class="side-user">
+        <span class="avatar" id="avatar">OP</span>
+        <span class="user-meta"><b id="userName">Operator</b><small id="userEmail" class="muted">—</small></span>
+        <button class="icon-btn" id="signOut" title="Sign out" aria-label="Sign out">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ===== Main ===== -->
+    <div class="main">
+      <header class="top">
+        <label class="fac-select" title="Facility and floor">
+          <span class="sr">Facility and floor</span>
+          <select id="facSelect"><option value="epcet">EPCET · Ground</option></select>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </label>
+        <div class="counter" aria-live="polite">
+          <span><b id="cFilled">–</b> Filled</span><i></i>
+          <span><b id="cEmpty">–</b> Empty</span><i></i>
+          <span class="c-unk"><b id="cUnknown">–</b> Unknown</span>
+        </div>
+        <div class="top-right">
+          <button class="icon-btn bell" id="bell" aria-label="Open Review Queue">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+            <b class="bell-badge" data-review-count hidden>0</b>
+          </button>
+          <label class="top-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="topSearch" type="search" placeholder="Search plate" autocomplete="off" aria-label="Search sessions by plate">
+          </label>
+          <button class="btn-yellow cta" id="cameraCta">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></svg>
+            <span>Camera</span>
+          </button>
+        </div>
+      </header>
+
+      <p class="preview-bar" id="previewBar" hidden>Local UI preview · sample data · nothing is saved</p>
+
+      <!-- ===== View: Parking spaces ===== -->
+      <section class="view" data-panel="parking" aria-labelledby="hParking">
+        <div class="view-head">
+          <h1 id="hParking">Parking spaces</h1>
+          <div class="hb-pills" id="hbPills"></div>
+        </div>
+        <p class="banner" id="staleBanner" hidden>Slot camera has been silent for over 10 s. Customers currently see every bay as <b>Unknown</b>.</p>
+        <div class="park-grid">
+          <div class="lot-card">
+            <div class="lot" id="lot"></div>
+          </div>
+          <aside class="panel override" aria-labelledby="hOverride">
+            <h2 id="hOverride">Manual override</h2>
+            <p class="muted small">For testing. Pick a bay, then set its status. The next camera report will replace it.</p>
+            <div class="bay-chips" id="bayChips"></div>
+            <div class="seg" id="ovSeg" role="group" aria-label="Set status">
+              <button data-status="available">Available</button>
+              <button data-status="occupied">Occupied</button>
+              <button data-status="unknown">Unknown</button>
+            </div>
+            <p class="small muted" id="ovMsg">Select a bay on the map or above.</p>
+            <div class="legend small">
+              <span><i class="sw sw-av"></i>Available</span><span><i class="sw sw-oc"></i>Occupied</span><span><i class="sw sw-un"></i>Unknown</span>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ===== View: Camera ===== -->
+      <section class="view" data-panel="camera" aria-labelledby="hCamera" hidden>
+        <div class="view-head">
+          <h1 id="hCamera">Camera</h1>
+          <div class="seg mode-seg" id="modeSeg" role="tablist" aria-label="Camera mode">
+            <button role="tab" data-role="entrance">Entry Camera</button>
+            <button role="tab" data-role="slots" class="is-on">Slot Monitoring</button>
+            <button role="tab" data-role="exit">Exit Camera</button>
+          </div>
+        </div>
+        <div class="cam-grid">
+          <div class="stage" id="stage">
+            <video id="video" playsinline muted autoplay></video>
+            <div class="stage-empty" id="stageEmpty">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></svg>
+              <p>Camera is off</p>
+              <small class="muted">Open the camera to preview, stream and place bay polygons.</small>
+            </div>
+            <svg class="poly-layer" id="polyLayer" aria-label="Bay polygons"></svg>
+            <span class="rec" id="recBadge" hidden><i></i>Streaming</span>
+          </div>
+          <div class="cam-side">
+            <div class="panel">
+              <h2>Source</h2>
+              <label class="field">
+                <span>Camera device</span>
+                <select id="deviceSelect"><option value="">Rear camera (default)</option></select>
+              </label>
+              <div class="row">
+                <button class="btn-ghost" id="openCam">Open camera</button>
+                <button class="btn-ghost" id="closeCam" disabled>Close</button>
+              </div>
+              <button class="btn-yellow wide" id="streamBtn" disabled>Start streaming</button>
+              <dl class="stats small">
+                <div><dt>Status</dt><dd id="sStatus">Idle</dd></div>
+                <div><dt>Frames sent</dt><dd id="sFrames">0</dd></div>
+                <div><dt>Last upload</dt><dd id="sLast">—</dd></div>
+                <div><dt>Resolution</dt><dd id="sRes">—</dd></div>
+                <div><dt>Target</dt><dd id="sTarget" class="mono">live-frames/epcet/slots.jpg</dd></div>
+              </dl>
+            </div>
+            <div class="panel" id="polyPanel">
+              <h2>Slot Polygon Editor</h2>
+              <p class="small muted">Drag the yellow corners onto the painted bays. Coordinates are saved as 0–1 fractions of the frame.</p>
+              <div class="row">
+                <button class="btn-ghost" id="autoGrid">Auto-Place 2×5 Grid</button>
+                <button class="btn-ghost" id="resetPoly">Reload saved</button>
+              </div>
+              <button class="btn-yellow wide" id="savePoly">Save polygons</button>
+              <p class="small muted" id="polyMsg"></p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== View: Sessions ===== -->
+      <section class="view" data-panel="sessions" aria-labelledby="hSessions" hidden>
+        <div class="view-head">
+          <h1 id="hSessions">Sessions</h1>
+          <div class="seg" id="sessSeg" role="group" aria-label="Filter sessions">
+            <button data-f="active" class="is-on">Active</button>
+            <button data-f="closed">Closed</button>
+            <button data-f="all">All</button>
+          </div>
+        </div>
+        <div class="panel table-panel">
+          <div class="table-tools">
+            <label class="top-search inline">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input id="sessSearch" type="search" placeholder="Search plate" autocomplete="off" aria-label="Search plate">
+            </label>
+            <span class="muted small" id="sessCount"></span>
+          </div>
+          <table class="table">
+            <thead><tr><th>Plate</th><th>Entry (IST)</th><th>Exit (IST)</th><th>Duration</th><th>Status</th></tr></thead>
+            <tbody id="sessBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ===== View: Review Queue ===== -->
+      <section class="view" data-panel="review" aria-labelledby="hReview" hidden>
+        <div class="view-head">
+          <h1 id="hReview">Review Queue</h1>
+          <div class="seg" id="revSeg" role="group" aria-label="Filter review items">
+            <button data-f="open" class="is-on">Open</button>
+            <button data-f="resolved">Resolved</button>
+          </div>
+        </div>
+        <div class="review-grid" id="reviewGrid"></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+  <script type="module" src="js/dashboard.js"></script>
+</body>
+</html>

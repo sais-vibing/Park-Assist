@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Park Assist Operations</title>
+  <meta name="description" content="The operator control room for Park Assist: cameras, bays, sessions and the review queue.">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0E0E0E">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@1,500;1,600&family=IBM+Plex+Mono:wght@300;400&family=Inter+Tight:wght@200;300;400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/landing.css">
+</head>
+<body>
+  <!-- Fixed chrome: 4-column hairlines, crosshairs, section nav, login, HUD -->
+  <div class="gridlines" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="cross" aria-hidden="true"><b style="left:1.5rem;top:1.5rem"></b><b style="left:50%;top:1.5rem"></b><b style="right:1.5rem;top:1.5rem"></b><b style="left:1.5rem;bottom:1.5rem"></b><b style="left:50%;bottom:1.5rem"></b><b style="right:1.5rem;bottom:1.5rem"></b></div>
+
+  <a class="brand" href="/" aria-label="Park Assist Operations home"><img src="assets/logo-horizontal-yellow.svg" alt="Park Assist" width="110" height="43"></a>
+  <a class="login-cta mono" href="login.html">Operator Login <span aria-hidden="true">→</span></a>
+
+  <nav class="side-nav mono" aria-label="Sections">
+    <a href="#brief">Brief</a><a href="#cameras">Cameras</a><a href="#bays">Bays</a><a href="#review">Review</a><a href="#fin">Access</a>
+  </nav>
+
+  <div class="hud" aria-hidden="true">
+    <svg viewBox="0 0 120 70"><g id="ticks"></g></svg>
+    <span class="hud-num"><b id="hudNum">0</b><small>%</small></span>
+  </div>
+
+  <main>
+    <!-- HERO -->
+    <section class="hero dark" id="top">
+      <div class="feed" id="feed" aria-hidden="true"></div>
+      <p class="yr thin">(24—7)</p>
+      <p class="mods mono">Modules (04)</p>
+      <ul class="mod-list mono">
+        <li>Brief</li><li>Three cameras</li><li>Ten bays</li><li>Sessions in IST</li><li>Never guess</li><li>Operator access</li>
+      </ul>
+      <h1 class="word-park thin">PARK</h1>
+      <p class="word-ops cond" aria-hidden="true">OPS</p>
+      <div class="about">
+        <p class="mono tag"><i></i>About</p>
+        <p class="about-text">The control room for camera-only parking at EPCET, Bengaluru.</p>
+        <a class="btn" href="login.html">Operator Login <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+
+    <!-- MODULE 01 -->
+    <section class="light brief" id="brief">
+      <p class="mono tag"><i></i>Module 01</p>
+      <h2 class="statement reveal">Park Assist Operations is where staff watch the cameras, keep every bay honest, and settle the plates the machine could not read.</h2>
+      <p class="small reveal">One phone or webcam per role. Frames go to private storage, a Python backend reads them with OpenCV, YOLO and PaddleOCR, and results arrive here in about a second over Supabase Realtime.</p>
+    </section>
+
+    <!-- MODULE 02 -->
+    <section class="dark cameras" id="cameras">
+      <div class="pad"><p class="mono tag"><i></i>Module 02</p><p class="mono slashes">/ / / / / /</p></div>
+      <div class="marquee cond" aria-hidden="true"><span>Three cameras one truth&nbsp;·&nbsp;Three cameras one truth&nbsp;·&nbsp;</span><span>Three cameras one truth&nbsp;·&nbsp;Three cameras one truth&nbsp;·&nbsp;</span></div>
+      <h2 class="sr">Three cameras, one truth</h2>
+      <div class="cols3">
+        <article class="reveal"><p class="mono">Entry camera</p><p>Reads the plate as a car arrives and opens a parking session with the exact time.</p></article>
+        <article class="reveal"><p class="mono">Slot monitoring</p><p>Watches A1–A5 and B1–B5 through polygons you place once, then reports every bay.</p></article>
+        <article class="reveal"><p class="mono">Exit camera</p><p>Matches the plate on the way out and closes the session with its exact duration.</p></article>
+      </div>
+    </section>
+
+    <!-- MODULE 03 -->
+    <section class="light specs" id="bays">
+      <div class="spec-head dark">
+        <p class="spec-title thin">A1–B5<br>( 10 bays )</p>
+      </div>
+      <div class="spec-body">
+        <p class="mono tag"><i></i>Module 03</p>
+        <h2 class="spec-sub">Specifications</h2>
+        <dl class="spec-table mono">
+          <div><dt>Facility</dt><dd>EPCET · Ground floor</dd></div>
+          <div><dt>Layout</dt><dd>2 × 5 facing bays</dd></div>
+          <div><dt>Camera roles</dt><dd>Entry · Slots · Exit</dd></div>
+          <div><dt>Staleness</dt><dd>10 s silent → Unknown</dd></div>
+          <div><dt>Time</dt><dd>Stored UTC · shown IST</dd></div>
+          <div><dt>Realtime</dt><dd>Slots · heartbeats · sessions · reviews</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- MODULE 04 -->
+    <section class="dark review" id="review">
+      <div class="pad"><p class="mono tag"><i></i>Module 04</p></div>
+      <p class="big-cond cond reveal">Never guess</p>
+      <div class="cols2">
+        <p class="reveal">A blurry plate, an exit with no entry, a duplicate arrival: the system does not guess. Each one lands in the Review Queue with its crop and raw text.</p>
+        <p class="reveal">An operator approves, corrects or resolves it with a note. Customers never see a plate, and a silent camera always reads Unknown.</p>
+      </div>
+    </section>
+
+    <!-- FIN -->
+    <section class="light fin" id="fin">
+      <p class="fin-word cond">Fin.</p>
+      <p class="statement sm reveal">Staff access only. Sign in with the operator account you were invited to.</p>
+      <a class="btn btn-dark" href="login.html">Operator Login <span aria-hidden="true">→</span></a>
+      <div class="credits mono">
+        <div><p>Research</p><ul>
+          <li>Automated Parking Lot Management Using Number Plate Recognition · IEEE AREEV 2025</li>
+          <li>Parking Occupancy Detection through Adaptive Multi-Sensor Camera-CNN Fusion · IEEE Sensors Letters 2025</li>
+          <li>Smart mobility infrastructure: campus parking in real time · Scientific Reports 2026</li>
+          <li>Smart parking systems: a comprehensive review · GEITS 2026</li>
+        </ul></div>
+        <div><p>Open source</p><ul><li>OpenCV</li><li>Ultralytics YOLO</li><li>PaddleOCR</li><li>FastAPI</li><li>Supabase</li></ul></div>
+        <div><p>Back</p><ul><li><a href="#top">Reverse gear (↑)</a></li></ul></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="js/landing.js"></script>
+</body>
+</html>

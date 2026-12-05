@@ -1,88 +1,96 @@
 # Park Assist
 
-A camera-only smart parking system for a small 10-bay lot (two facing rows, **A1–A5** and **B1–B5**).
-Drivers scan a QR code and see which bays are free. A phone acts as the camera.
+Camera-only smart parking for a 10-bay lot at **EPCET** (East Point College of Engineering, Bengaluru):
+two facing rows, **A1–A5** and **B1–B5**. Drivers see which bays are free. Operators see plates, sessions and a
+review queue. A phone or laptop webcam is the camera.
 
-## How it works (2 minutes)
-
-1. A **phone** (or any camera) watches the **entrance**, the **exit**, or the **10 bays**.
-2. It sends its newest picture to the **server** a few times a second. The server keeps only the latest picture per camera.
-3. Separate **AI workers** (Pass 2) read those pictures: plates at the gates, free/taken bays. They report results to the server.
-4. The server stores results in a small **SQLite** file and applies the rules in one readable file, `app/rules.py`.
-5. **Drivers** open the QR link and see the live bay map. They never see plate numbers.
-
-If anything is unclear (a blurry plate, a car that "exits" without entering, a camera that went quiet), the system
-**does not guess**. Plates go to a **Review Queue** for a human, and bays show **unknown**.
+## Architecture
 
 ```
- Phone camera ──(JPEG, HTTPS :8443)──►┌──────────────────────────────┐
- (3 modes: entrance/slots/exit)       │  FastAPI server (app/main.py)│◄── Driver phone
-                                      │  ┌────────────┐ ┌──────────┐ │    QR → http :8000
- AI worker (Pass 2) ◄─ latest frame ──│  │ newest JPEG│ │ SQLite   │ │    shows A1-A5 | B1-B5
-   │  reads plates / bays             │  │ per camera │ │ (WAL)    │ │
-   └─ POST gate events + heartbeat ──►│  └────────────┘ └──────────┘ │
-                                      │  rules.py = every decision   │
-                                      └──────────────────────────────┘
+ Phone / webcam (admin-web, 3 modes)              Driver phone (customer-web)
+   │ newest JPEG ~1/s ──► Storage: live-frames       │ reads facilities · slots · heartbeats
+   │ heartbeat ─────────► camera_heartbeats          ▼
+   ▼                                          ┌────────────────────────────┐
+ ┌─────────────────────────────┐               │ Supabase                   │
+ │ backend/ (Step 3)           │──writes──────►│ Postgres + RLS + Realtime  │──► admin-web dashboard
+ │ FastAPI · OpenCV · YOLO ·   │◄─frames───────│ Auth (operators only)      │    (map, sessions, review)
+ │ PaddleOCR                   │               │ Storage: plate-crops,      │
+ └─────────────────────────────┘               │          live-frames (private)
+                                               └────────────────────────────┘
 ```
 
-## Quick start (Windows, 3 steps)
-
-```powershell
-git clone https://github.com/sais-vibing/Park-Assist C:\dev\Park-Assist   # keep it OUT of OneDrive
-cd C:\dev\Park-Assist; py -3.11 -m venv .venv; .\.venv\Scripts\pip install -r requirements.txt
-.\.venv\Scripts\python run.py
-```
-
-That runs the server only. For the AI workers (plates + bays) also install the AI packages, then run again:
-
-```powershell
-.\.venv\Scripts\pip install -r requirements-ai.txt
-.\.venv\Scripts\pip uninstall -y opencv-python    # only opencv-python-headless may stay (see precautions.md)
-.\.venv\Scripts\pip install --force-reinstall --no-deps opencv-python-headless==5.1.0.95
-.\.venv\Scripts\python run.py
-```
-
-`run.py` prints three links and a QR code:
-
-* **Driver map** `http://<laptop-ip>:8000/` is what the QR code opens.
-* **Phone camera** `https://<laptop-ip>:8443/camera?token=...` opens on the phone (same Wi-Fi). Tap *Advanced → Proceed* on the one-time
-  certificate warning, pick a mode, tap **Start**. Phones only allow the camera over HTTPS, hence the second port.
-* **Bay calibrator** `https://<laptop-ip>:8443/calibrate?token=...`: show the lot on the phone's *Slot Monitoring* mode, press
-  **Refresh Snapshot**, **Auto-Place 2×5 Facing Grid**, drag the corners onto the painted bays, **Save Layout**.
-
-By default the workers read the phone's pictures (`buffer:slots`, `buffer:entrance`, `buffer:exit`). Other sources:
-`python run.py --slots-source webcam:0 --entrance-source rtsp://... --exit-source file:clip.mp4`, or `--no-workers` for the server only.
-
-If the phone can't connect, allow Python through Windows Firewall on **Private** networks.
-
-### Try the map without AI (simulate a worker)
-
-```powershell
-# the token is in .env
-Invoke-RestMethod -Method Post http://localhost:8000/api/v1/internal/slots/heartbeat `
-  -Headers @{"X-Worker-Token"="<token>"} -ContentType application/json `
-  -Body '{"slots":{"A1":"occupied","A2":"available"}}'
-```
-
-Without a heartbeat in the last 10 seconds every bay honestly reads **unknown**. A real worker should report all 10 bays
-in every heartbeat; a bay that is not reported for 10 seconds also falls back to **unknown**.
-
-## Where things are
-
-| File | What it does |
+| Folder | What |
 |---|---|
-| `app/rules.py` | All business rules, pure Python (plates, durations, heartbeat staleness) |
-| `app/database.py` | SQLite tables, seed data, and the two worker writes |
-| `app/camera_buffer.py` | Newest JPEG per camera, in memory |
-| `app/certs.py` | Local HTTPS certificate for the phone |
-| `app/main.py` | The web routes (no AI inside) |
-| `workers/sources.py` | One camera adapter: `buffer:`, `file:`, `webcam:`, `rtsp://` / `http://` |
-| `workers/slot_worker.py` | YOLO26n finds vehicles; a debouncer decides which of the 10 bays are taken |
-| `workers/gate_worker.py` | fast-alpr reads plates at the entrance/exit; 3 agreeing reads confirm a plate |
-| `run.py` | One command to start the server and the workers |
-| `web/index.html`, `web/camera.html`, `web/calibrate.html` | The three pages (plain HTML/CSS/JS) |
-| `tests/` | `pytest` suite; run `pytest` |
+| `supabase/schema.sql` | Tables, seed data (EPCET + 10 bays + 3 camera roles), RLS, Realtime, private buckets. Idempotent. |
+| `customer-web/` | Public site (Vercel #1): landing page → **Show parking spaces** → directory → live EPCET map. |
+| `admin-web/` | Operator site (Vercel #2): landing → **Operator Login** → dashboard (map, camera, sessions, review). |
+| `backend/` | Step 3 placeholder: Python FastAPI + OpenCV + YOLO + PaddleOCR. |
+| `docs/brand_kit/` | Logos and palette (`#000000`, `#FFEC00`, `#FFF200`). |
 
-Brand assets live in `docs/brand_kit/`. Working notes: `task_plan.md`, `progress.md`, `findings.md`, `precautions.md`. Rules for contributors: `CLAUDE.md`.
+The earlier SQLite prototype lives on branch **`archive-v1`**.
 
-**Status:** Pass 1 (backend, driver map, phone camera) and Pass 2 (YOLO + fast-alpr workers, `/calibrate`) are done. Next: test with a real phone and real cars.
+## Set up (once)
+
+1. **Supabase:** create a project → *SQL Editor* → paste and run `supabase/schema.sql` (safe to re-run).
+2. **Auth:** *Authentication → Sign In / Providers* → turn **off** "Allow new users to sign up".
+   Invite each operator under *Authentication → Users*. Every signed-in user is a full operator.
+3. **Vercel:** import this repo **twice**, once with Root Directory `customer-web`, once with `admin-web`.
+   In both, add environment variables:
+   - `SUPABASE_URL` = your project URL
+   - `SUPABASE_PUBLISHABLE_KEY` = the publishable (anon) key
+
+   Never add the service-role / secret key to Vercel or to any browser code. It belongs only in the backend's `.env`.
+
+Without those variables the sites still load in clearly-labelled **preview mode** with sample data. On `localhost` the
+admin login offers a *local UI preview* button; on a public URL it does not.
+
+## How it behaves
+
+- **Customer map:** a car = occupied, a yellow pill = free, a striped bay = unknown. If the slot camera has not checked
+  in for **10 seconds**, every bay shows *Unknown* (re-checked every second). No plates, no admin links.
+- **Admin camera:** pick *Entry Camera*, *Slot Monitoring* or *Exit Camera*, open the rear phone camera or a laptop/USB
+  webcam, press **Start streaming**. The page overwrites `live-frames/epcet/<role>.jpg` about once a second and
+  updates `camera_heartbeats`. In *Slot Monitoring*, **Auto-Place 2×5 Grid**, drag the corners onto the painted bays,
+  **Save polygons** (stored in `slots.polygon`).
+- **Manual override** (testing) sets a bay's stored status. Customers still see *Unknown* unless the slot camera is
+  streaming, because a silent camera is never trusted.
+- **Sessions:** plate, entry/exit in IST, exact duration (running for active sessions). **Review Queue:** crop, raw OCR
+  text and reason, with Approve / Correct / Resolve. Step 3's backend acts on the recorded decision.
+
+## Local preview
+
+```powershell
+cd C:\dev\Park-Assist\customer-web; npx vercel dev
+```
+
+`vercel dev` runs `api/config.js` with your local env. Any static server also works (preview mode).
+
+## Research that informed the design
+
+| Paper | Why it matters here |
+|---|---|
+| [Automated Parking Lot Management System Using Number Plate Recognition](https://ieeexplore.ieee.org/abstract/document/10925183) (IEEE AREEV, 2025) | Plate recognition at the gates; we add entry-to-exit sessions. |
+| [Parking Occupancy Detection through Adaptive Multi-Sensor Camera-CNN Fusion](https://cris.fau.de/publications/348570390/) (IEEE Sensors Letters, 2025) | Multi-view occupancy under bad angles/light; our pilot uses one slot camera, so occlusion needs testing. |
+| [Smart mobility infrastructure: improving campus parking efficiency in real time](https://www.nature.com/articles/s41598-026-46053-4) (Scientific Reports, 2026) | Closest reference: YOLO bay detection with a live web dashboard. |
+| [Smart parking systems: A comprehensive review of digitalization of parking services](https://doi.org/10.1016/j.geits.2025.100293) (Green Energy and Intelligent Transportation, 2026) | Survey of sensors, data and driver interfaces; helps place camera-only limits. |
+
+Their published results are not evidence that this system reaches the same accuracy.
+
+## Open source
+
+| Project | Use |
+|---|---|
+| [OpenCV](https://github.com/opencv/opencv) | Frame handling, crops, polygon geometry (Step 3, headless build only). |
+| [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) | Vehicle detection for bay occupancy (Step 3). |
+| [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) | Plate text recognition (Step 3). |
+| [FastAPI](https://github.com/fastapi/fastapi) | Backend service (Step 3). |
+| [Supabase](https://github.com/supabase/supabase) | Postgres, Auth, Realtime, Storage. |
+| Parking Lot Monitoring System | **Concept reference only.** No code copied; repository not yet identified and licence unchecked. |
+
+Check model, dataset and code licences before any reuse.
+
+## Design references
+
+Layout and motion ideas only (no fonts, images, video or copy taken): `forgeautomotive.co.uk` for the customer
+landing, `s-2k.webflow.io` for the admin landing, and two local screenshots (git-ignored) for the mobile map and the
+operator dashboard. Free stand-in fonts: Newsreader, Geist, Inter Tight, Barlow Condensed, IBM Plex Mono.

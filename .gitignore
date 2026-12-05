@@ -1,36 +1,32 @@
-# --- Secrets & local config (never commit) ---
+# --- Secrets (never commit Supabase keys, service-role keys or tokens) ---
 .env
+.env.*
 !.env.example
 *.pem
 *.key
 *.crt
+.vercel/
 
-# --- Python env & caches ---
+# --- Python (backend, Step 3) ---
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
-.mypy_cache/
 
-# --- Runtime data: SQLite (+WAL files), plate crops, local TLS certs, QR png ---
+# --- Runtime data, AI weights, raw footage ---
 data/
-*.db
-*.db-wal
-*.db-shm
-*.sqlite*
-
-# --- AI models (Pass 2) and raw footage: big and/or private ---
-# Everything in models/ is a downloaded or exported weight file (also in sub-folders).
 models/
 *.onnx
 *.pt
 *.mp4
 *.mov
-*.avi
-*.mkv
 
-# --- OS / editor noise ---
+# --- Third-party design references (screenshots we do not own) ---
+docs/references/
+
+# --- Node / OS / editor noise ---
+node_modules/
 .DS_Store
 Thumbs.db
 desktop.ini

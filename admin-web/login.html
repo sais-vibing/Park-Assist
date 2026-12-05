@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Operator Login · Park Assist</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body class="login-page">
+  <main class="login-wrap">
+    <a href="/" class="login-logo" aria-label="Park Assist Operations home"><img src="assets/logo-horizontal-yellow.svg" alt="Park Assist" width="150" height="59"></a>
+    <form class="login-card" id="loginForm" novalidate onsubmit="event.preventDefault()">
+      <h1>Operator Login</h1>
+      <p class="muted">Staff only. Use the account you were invited with.</p>
+      <label class="field">
+        <span>Email</span>
+        <input id="email" type="email" autocomplete="username" required inputmode="email" placeholder="you@college.edu">
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input id="password" type="password" autocomplete="current-password" required minlength="6" placeholder="••••••••">
+      </label>
+      <p class="form-msg" id="msg" role="alert" hidden></p>
+      <button class="btn-yellow wide" id="submit" type="submit">Sign in</button>
+      <button class="btn-ghost wide" id="previewBtn" type="button" hidden>Open local UI preview (sample data)</button>
+    </form>
+    <a class="muted back" href="/">← Back to Park Assist Operations</a>
+  </main>
+  <script type="module" src="js/login.js"></script>
+</body>
+</html>

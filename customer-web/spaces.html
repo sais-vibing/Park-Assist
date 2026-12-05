@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Parking spaces · Park Assist</title>
+  <meta name="description" content="Live parking availability. Pick a facility to see which bays are free right now.">
+  <meta name="theme-color" content="#0E1015">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/spaces.css">
+</head>
+<body>
+  <!-- ===== Directory view (/spaces.html) ===== -->
+  <div class="view" id="directory" hidden>
+    <header class="dir-hdr">
+      <a href="/" class="dir-logo" aria-label="Park Assist home"><img src="assets/logo-horizontal-yellow.svg" alt="Park Assist" width="120" height="47"></a>
+      <span class="mode-badge" data-mode-badge hidden></span>
+    </header>
+    <section class="dir-head">
+      <h1>Parking spaces</h1>
+      <p class="muted">Live availability across campuses and malls. Pick a place to see its bays.</p>
+      <label class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="dirSearch" type="search" placeholder="Search malls or colleges" autocomplete="off" aria-label="Search facilities">
+      </label>
+    </section>
+    <ul class="dir-list" id="dirList" aria-live="polite"></ul>
+    <p class="dir-note muted">More malls and colleges join as their cameras come online.</p>
+  </div>
+
+  <!-- ===== Live map view (/spaces.html?id=epcet) ===== -->
+  <div class="view map-view" id="mapView" hidden>
+    <header class="topbar">
+      <a class="round-btn" href="spaces.html" aria-label="Back to all facilities">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </a>
+      <h1 class="topbar-title"><span id="facName">EPCET</span> · Parking Spot</h1>
+      <a class="round-btn" href="/" aria-label="Close and go home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </a>
+    </header>
+
+    <div class="floors" role="tablist" aria-label="Floor">
+      <button class="floor is-active" role="tab" aria-selected="true">Ground floor</button>
+    </div>
+    <div class="zone">
+      <span class="zone-title">A &amp; B slots</span>
+      <span class="zone-sub muted" id="facSub">East Point College of Engineering</span>
+    </div>
+
+    <div class="lot-wrap">
+      <div class="lot" id="lot" aria-label="Bay map">
+        <div class="col col-a" id="colA"></div>
+        <div class="lane" aria-hidden="true"><span class="lane-label">Entry</span></div>
+        <div class="col col-b" id="colB"></div>
+      </div>
+      <p class="lot-msg" id="lotMsg" hidden></p>
+    </div>
+
+    <footer class="summary" aria-live="polite">
+      <div class="sum-stats">
+        <div class="stat"><i class="dot dot-av"></i><b id="nAv">–</b><span>Available</span></div>
+        <div class="stat"><i class="dot dot-oc"></i><b id="nOc">–</b><span>Occupied</span></div>
+        <div class="stat"><i class="dot dot-un"></i><b id="nUn">–</b><span>Unknown</span></div>
+      </div>
+      <div class="fresh" id="fresh"><i class="dot"></i><span>Connecting…</span></div>
+    </footer>
+  </div>
+
+  <script type="module" src="js/spaces.js"></script>
+</body>
+</html>

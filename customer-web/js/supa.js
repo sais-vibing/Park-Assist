@@ -1,0 +1,38 @@
+// Connects to Supabase using the PUBLIC config served by /api/config (Vercel env vars).
+// If the config is missing (local static preview, or env vars not set yet) we return null
+// and the page runs in clearly-labelled preview mode instead of throwing.
+
+const SUPABASE_CDN = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = reject;
+    document.head.appendChild(s);
+  });
+}
+
+export async function connect() {
+  if (location.protocol === 'file:') return null;
+  try {
+    const res = await fetch('/api/config', { cache: 'no-store' });
+    if (!res.ok || !(res.headers.get('content-type') || '').includes('json')) return null;
+    const cfg = await res.json();
+    if (!cfg.SUPABASE_URL || !cfg.SUPABASE_PUBLISHABLE_KEY) return null;
+    await loadScript(SUPABASE_CDN);
+    return window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_PUBLISHABLE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+// A camera that has not checked in for more than 10 s is treated as offline:
+// every bay then reads "unknown". We never show a stale "available".
+export const STALE_MS = 10_000;
+
+export function isFresh(heartbeat, now = Date.now()) {
+  if (!heartbeat || !heartbeat.is_active || !heartbeat.last_seen_at) return false;
+  return now - Date.parse(heartbeat.last_seen_at) <= STALE_MS;
+}

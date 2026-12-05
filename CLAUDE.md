@@ -1,32 +1,57 @@
 # Park Assist: project rules (read first)
 
-## Simplicity Principle (locked)
-Anyone must understand this repo in 2 minutes. So:
-- Flat, minimal structure. Backend is 5 files in `app/` + `run.py`.
-- NO ORM (plain parameterized `sqlite3`), NO React/Tailwind/build tools (plain HTML/CSS/JS), NO factories or needless abstractions.
-- Short functions, plain-English docstrings, and a "why" comment on every critical business rule.
-- Simple does NOT mean fragile: every reliability rule below still applies.
+## Architecture (hybrid, locked)
+| Folder | What | Runs on |
+|---|---|---|
+| `supabase/schema.sql` | Postgres tables, RLS, Realtime, private storage buckets. One idempotent file. | Supabase |
+| `customer-web/` | Public site: landing + `spaces.html` (directory and live bay map). Vanilla HTML/CSS/JS. | Vercel project #1 |
+| `admin-web/` | Operator site: landing, `login.html`, `dashboard.html` (map, 3-mode camera, sessions, review). | Vercel project #2 |
+| `backend/` | Step 3: FastAPI + OpenCV + YOLO + PaddleOCR. Placeholder README only for now. | Laptop / server |
+| `docs/brand_kit/` | Logos (SVG/PNG), `brand.json` (#000000, #FFEC00, #FFF200). | — |
 
-## Invariants (never break; each has a test)
-1. **Time:** store UTC ISO-8601 only; show `Asia/Kolkata` (fixed +05:30, no DST) to humans. Timestamps must carry a timezone.
-2. **Plates:** keep `plate_raw` untouched; `plate_normalized` = uppercase, no spaces/hyphens; strip a leading `IND` ONLY if the rest is a valid plate. NEVER swap `O/0` or `I/1`.
-3. **Plate gate:** must match the Indian state regex or the BH-series regex, otherwise -> Review Queue. Never guess.
-4. **Sessions:** one active session per plate (code check + partial unique index). Duplicate entry, unmatched exit, exit-before-entry, invalid plate -> Review Queue.
-5. **Idempotency:** `event_uuid` is unique; a retry returns the original result and changes nothing.
-6. **Duration:** exact integer seconds, requires `exit_at >= entry_at` (works across midnight).
-7. **Heartbeat:** slot camera silent for >10 s, or server just restarted -> every bay is `unknown`. A single bay not reported for >10 s is also `unknown`. Never show a stale `available`.
-8. **Latest frame only:** `camera_buffer` keeps the newest JPEG per role and overwrites; nothing queues, nothing is written to disk.
-9. **SQLite:** WAL, `synchronous=NORMAL`, `busy_timeout=5000`, `foreign_keys=ON`, writes in `BEGIN IMMEDIATE`. One connection per request. DB lives outside OneDrive.
-10. **Public privacy:** `GET /api/v1/public/slots` is `Cache-Control: no-store` and contains NO plates, camera URLs, tokens or staff controls.
-11. **No AI in HTTP routes.** Workers (Pass 2) do inference and POST results.
-12. **Secrets:** `.env`, `data/`, certs, models, videos and real plate photos are git-ignored. Never commit them. Worker endpoints need the token (`X-Worker-Token` or `?token=`), compared with `hmac.compare_digest`.
-13. **OpenCV:** only `opencv-python-headless` is ever installed, never `opencv-python` (see `precautions.md`).
-14. **Workers talk to the server only over HTTP** (`workers/`: sources, slot_worker, gate_worker). They keep only the newest frame, never guess, and stay silent (no heartbeat) when there is no fresh picture.
-15. **Slot debouncing:** occupied needs 3 frames over >= 1.0 s; available needs 5 frames over >= 2.0 s; heartbeat at least every 2 s while frames flow.
-16. **Plate voting:** >= 3 agreeing valid reads within 2.0 s, then lock until 2.5 s with no plate. Only junk for 3 s -> an "unreadable" event (Review Queue). Events are written to `data/pending_events/` BEFORE posting and reuse one UUID on every retry.
-17. **CI stays light:** `requirements.txt` (server + tests) never contains torch/ultralytics/OpenCV; AI packages live in `requirements-ai.txt`. Tests must not need models.
+The old single-server prototype (SQLite, `app/`, `workers/`) is preserved on branch `archive-v1`.
+
+## Simplicity
+- Plain HTML/CSS/JS. No React, no Tailwind, no build step. supabase-js v2 from the jsDelivr CDN.
+- Each site deploys alone, so each has its own `assets/`, `js/supa.js`, `js/car.js`, `api/config.js`, `vercel.json`.
+- Short functions, plain-English comments, a "why" comment on every critical rule.
+
+## Invariants (never break)
+1. **Public privacy:** `anon` may only `SELECT` `facilities`, `slots`, `camera_heartbeats`. Never plates, sessions,
+   review items or storage. `customer-web` never queries any other table and never links to the admin site.
+2. **Operators:** `authenticated` = operator with full access. Public sign-ups must stay **disabled** in Supabase Auth;
+   operators are invited.
+3. **Keys:** browsers only ever get `SUPABASE_URL` + `SUPABASE_PUBLISHABLE_KEY` via `/api/config`.
+   The service-role/secret key lives only in the backend `.env`. Never commit `.env` or any key.
+4. **Staleness:** slot camera heartbeat older than 10 s (or `is_active = false`) → every bay shows `unknown` to customers.
+   Re-checked every second on a timer, not only on Realtime events. Never show a stale `available`.
+5. **Server clock:** `slots.updated_at` and `camera_heartbeats.last_seen_at` are set by triggers (`now()`), not by browsers.
+6. **Time:** store `timestamptz` (UTC); show `Asia/Kolkata` (IST) to humans.
+7. **Plates:** keep `plate_raw` untouched; `plate_normalized` = uppercase without spaces/hyphens; never swap O/0 or I/1.
+   Uncertain reads go to `review_items`; the system never guesses.
+8. **Sessions:** one active session per plate (partial unique index); `event_uuid` unique (idempotent retries);
+   `exit_at >= entry_at`; `duration_seconds` is exact integer seconds.
+9. **Latest frame only:** the admin camera upserts one JPEG per role (`live-frames/epcet/<role>.jpg`) about once a second.
+   Nothing queues.
+10. **Local preview mode** (sample data, nothing saved) is allowed only on `localhost` when no Supabase config exists.
+11. **References:** `docs/references/` (third-party screenshots) is git-ignored. Do not copy fonts, images, video or copy
+    from the reference sites; only their layout/motion ideas. The "Parking Lot Monitoring System" is a concept reference
+    only: zero code copied.
+12. **Python (Step 3):** only `opencv-python-headless`, never `opencv-python`. No AI packages before Step 3.
+
+## Research papers (design input, not proof of our accuracy)
+1. *Automated Parking Lot Management System Using Number Plate Recognition*, IEEE AREEV 2025.
+2. *Parking Occupancy Detection through Adaptive Multi-Sensor Camera-CNN Fusion*, IEEE Sensors Letters 2025.
+3. *Smart mobility infrastructure: improving campus parking efficiency in real time*, Scientific Reports 2026.
+4. *Smart parking systems: A comprehensive review of digitalization of parking services*, Green Energy and Intelligent Transportation 2026.
+
+## Open-source building blocks
+OpenCV · PaddleOCR · FastAPI · Ultralytics YOLO (Step 3 backend) · Supabase (DB/Auth/Realtime/Storage) ·
+Parking Lot Monitoring System (concept only, no code, repository not yet identified, licence unchecked).
 
 ## Workflow
-- `ruff check .` and `pytest` must be clean (pytest treats warnings as errors) before every commit.
-- Run: `python run.py`. Tests: `pytest`.
-- Update `progress.md` / `findings.md` when something is learned or finished.
+- Git: always `git -C C:\dev\Park-Assist ...` (the home folder above is a separate repo).
+- Before committing: `git diff --cached --name-only` must show no `.env`, no `docs/references/`, no keys
+  (grep staged files for `service_role`, `sb_secret`, `eyJ`).
+- Preview locally with `npx vercel dev` inside a site folder (runs `api/config.js`), or any static server
+  (then the site runs in preview mode).
