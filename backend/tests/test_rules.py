@@ -129,6 +129,15 @@ def test_voter_needs_3_agreeing_reads_then_cools_down_15s():
     assert v.update("KA05MN1234", 0.9, 16.3) is not None
 
 
+def test_voter_ignores_misreads_of_a_cooling_plate():
+    v = rules.PlateVoter()
+    assert [v.update("KA05MN1234", 0.9, t) for t in (0.0, 1.0, 2.0)][-1] is not None
+    # Same car still at the gate, read with one wrong digit: must not open a phantom session.
+    assert [v.update("KA05MN1284", 0.9, t) for t in (3.0, 4.0, 5.0, 6.0, 7.0, 8.0)] == [None] * 6
+    # A clearly different car is still read during that cooldown.
+    assert [v.update("MH12AB9876", 0.9, t) for t in (9.0, 10.0, 11.0)][-1] is not None
+
+
 def test_voter_routes_endless_disagreement_to_review():
     v = rules.PlateVoter()
     reads = ["KA05MN1234", "KA05MN1284", "KA0SMN1234", "KA05MN1284", "KA05MN12B4"]

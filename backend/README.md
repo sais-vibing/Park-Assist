@@ -97,4 +97,4 @@ session (one frame skips the 3-read vote, so use it only for testing). Slot test
 - **Exit:** no active session → review (`unmatched_exit`); otherwise the session is closed with `exit_at` and `duration_seconds`.
 - **Idempotent:** every event has a deterministic `event_uuid`; retrying it never creates a second row.
 - **Slots:** a bay turns `occupied` after 3 occupied frames in a row, `available` after 5 empty frames in a row; `updated_at` is set by the database clock.
-- **Gate:** a plate needs 3 agreeing reads; the same plate is then ignored for 15 s; reads that never agree go to review.
+- **Gate:** a plate needs 3 agreeing reads; the same plate (and reads 1-2 characters away from it) is then ignored for 15 s; reads that never agree go to review. A failed Supabase write is retried with the same `event_uuid`.

@@ -218,11 +218,24 @@ class PlateVoter:
         last = self._last_event.get(key)
         return last is not None and now - last < self.cooldown
 
+    def _near_cooling_plate(self, normalized: str, now: float) -> bool:
+        """A read 1-2 characters away from a plate we just confirmed is that same car misread.
+
+        Why: while a confirmed car still sits at the barrier, a repeated misread such as
+        KA05MN1284 (for KA05MN1234) is a valid format and would open a phantom session.
+        This only IGNORES such reads; it never turns them into another plate.
+        """
+        for plate, at in self._last_event.items():
+            if plate != self.UNREADABLE and now - at < self.cooldown and len(plate) == len(normalized):
+                if sum(a != b for a, b in zip(plate, normalized)) <= 2:
+                    return True
+        return False
+
     def update(self, raw: str | None, confidence: float, now: float) -> PlateVote | None:
         if not raw:
             return None
         normalized = normalize_plate(raw)
-        if not normalized or self._cooling(normalized, now):
+        if not normalized or self._near_cooling_plate(normalized, now):
             return None
         self._reads = [r for r in self._reads if now - r[0] <= self.window]
         self._reads.append((now, normalized, raw, confidence))

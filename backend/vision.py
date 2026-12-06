@@ -394,7 +394,11 @@ def _status(role: str, **fields) -> None:
 
 
 def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
-    """Slot worker: frame -> YOLO -> polygons -> debounce -> write only changed bays."""
+    """Slot worker: frame -> YOLO -> polygons -> debounce -> write only changed bays.
+
+    Startup failures (camera will not open, model will not load) end the worker. Errors inside
+    the loop (a Supabase timeout, a bad frame) are shown on /health and the loop carries on.
+    """
     spec = source_spec("slots")
     _status("slots", source=spec, state="starting", frames=0, last_frame_at=None, error=None)
     source = None
@@ -402,40 +406,45 @@ def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
         source = FrameSource("slots", spec, store)
         load_yolo()
         detector = SlotDetector(store.slot_polygons())
-        written: dict[str, str] = {}
-        last_polygons = last_frame = last_beat = time.time()
-        _status("slots", state="running")
-        while not stop.is_set():
-            started = time.time()
-            if started - last_polygons >= 10:  # pick up polygons re-saved in the admin editor
-                last_polygons = started
-                try:
-                    detector.set_polygons(store.slot_polygons())
-                except Exception as err:  # noqa: BLE001 - keep the layout we have
-                    _status("slots", error=f"polygons: {err}")
-            frame = source.read()
-            if frame is None:
-                if started - last_frame > NO_FRAME_RESET:
-                    detector.debouncer.reset()  # camera quiet: evidence may be stale
-                    written.clear()
-            else:
-                last_frame = started
-                committed = detector.update(frame)
-                for slot_id, state in committed.items():
-                    if state != "unknown" and written.get(slot_id) != state:
-                        store.set_slot_status(slot_id, state)
-                        written[slot_id] = state
-                if not source.is_mobile and started - last_beat >= HEARTBEAT_EVERY:
-                    store.heartbeat("slots", source.source_type, True)
-                    last_beat = started
-                STATUS["slots"]["frames"] += 1
-                _status("slots", last_frame_at=rules.to_utc_iso(rules.utc_now()), bays=committed, error=None)
-            stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
     except Exception as err:  # noqa: BLE001 - report on /health instead of dying silently
         _status("slots", state="error", error=str(err))
-        raise
-    finally:
         _shutdown_source(store, "slots", source)
+        raise
+    written: dict[str, str] = {}  # what Supabase holds now, so only changes are written
+    clock = {"polygons": time.time(), "frame": time.time(), "beat": 0.0}
+    _status("slots", state="running")
+    while not stop.is_set():
+        started = time.time()
+        try:
+            _slots_step(store, source, detector, written, clock, started)
+        except Exception as err:  # noqa: BLE001 - e.g. network blip: retry on the next frame
+            _status("slots", error=str(err))
+        stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
+    _shutdown_source(store, "slots", source)
+
+
+def _slots_step(store, source: FrameSource, detector: SlotDetector, written: dict, clock: dict, now: float) -> None:
+    if now - clock["polygons"] >= 10:  # pick up polygons re-saved in the admin editor
+        clock["polygons"] = now
+        detector.set_polygons(store.slot_polygons())
+    frame = source.read()
+    if frame is None:
+        if now - clock["frame"] > NO_FRAME_RESET:
+            detector.debouncer.reset()  # camera quiet: old evidence may be stale
+            written.clear()
+        return
+    clock["frame"] = now
+    committed = detector.update(frame)
+    STATUS["slots"]["frames"] += 1
+    _status("slots", last_frame_at=rules.to_utc_iso(rules.utc_now()), bays=committed)
+    if not source.is_mobile and now - clock["beat"] >= HEARTBEAT_EVERY:
+        store.heartbeat("slots", source.source_type, True)
+        clock["beat"] = now
+    for slot_id, state in committed.items():
+        if state != "unknown" and written.get(slot_id) != state:
+            store.set_slot_status(slot_id, state)
+            written[slot_id] = state  # only after a successful write, so a failed one is retried
+    _status("slots", error=None)
 
 
 def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
@@ -445,15 +454,20 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
     source = None
     try:
         source = FrameSource(role, spec, store)
-        reader, voter = PlateReader(), rules.PlateVoter()
         load_yolo()
         load_ocr()
-        handle = store.process_entry if role == "entrance" else store.process_exit
-        crops: dict[str, bytes] = {}  # newest crop per normalized plate, for the review picture
-        last_beat = 0.0
-        _status(role, state="running")
-        while not stop.is_set():
-            started = time.time()
+    except Exception as err:  # noqa: BLE001
+        _status(role, state="error", error=str(err))
+        _shutdown_source(store, role, source)
+        raise
+    reader, voter = PlateReader(), rules.PlateVoter()
+    handle = store.process_entry if role == "entrance" else store.process_exit
+    crops: dict[str, bytes] = {}  # newest crop per normalized plate, for the review picture
+    last_beat = 0.0
+    _status(role, state="running")
+    while not stop.is_set():
+        started = time.time()
+        try:
             frame = source.read()
             if frame is not None:
                 if not source.is_mobile and started - last_beat >= HEARTBEAT_EVERY:
@@ -462,6 +476,7 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
                 STATUS[role]["frames"] += 1
                 _status(role, last_frame_at=rules.to_utc_iso(rules.utc_now()))
                 found = reader.read(frame)
+                vote = None
                 if found:
                     text, conf, crop = found
                     key = rules.normalize_plate(text)
@@ -470,17 +485,35 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
                     while len(crops) > 20:
                         crops.pop(next(iter(crops)))
                     vote = voter.update(text, conf, started)
-                    if vote:
-                        result = handle(vote.plate_raw, vote.confidence, crops.get(rules.normalize_plate(vote.plate_raw)))
-                        STATUS[role]["events"] += 1
-                        _status(role, last_event=result, error=None)
-                        print(f"[{role}] {result}")
-            stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
-    except Exception as err:  # noqa: BLE001
-        _status(role, state="error", error=str(err))
-        raise
-    finally:
-        _shutdown_source(store, role, source)
+                if vote:
+                    crop = crops.get(rules.normalize_plate(vote.plate_raw))
+                    _deliver(role, handle, vote, crop, stop)
+        except Exception as err:  # noqa: BLE001 - e.g. network blip: keep watching
+            _status(role, error=str(err))
+        stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
+    _shutdown_source(store, role, source)
+
+
+def _deliver(role: str, handle, vote: rules.PlateVote, crop: bytes | None, stop: threading.Event) -> None:
+    """Hand a confirmed read to the session logic, retrying a few times on network errors.
+
+    The event time is fixed once, so every retry has the same event_uuid: a retry after a
+    half-finished attempt can never open a second session.
+    """
+    occurred_at = rules.utc_now()
+    for attempt in range(4):
+        try:
+            result = handle(vote.plate_raw, vote.confidence, crop, occurred_at=occurred_at)
+        except Exception as err:  # noqa: BLE001
+            _status(role, error=f"event not saved yet (attempt {attempt + 1}): {err}")
+            if stop.wait(2.0 * (attempt + 1)):
+                break
+            continue
+        STATUS[role]["events"] += 1
+        _status(role, last_event=result, error=None)
+        print(f"[{role}] {result}")
+        return
+    print(f"[{role}] could not save {vote.plate_raw!r} at {rules.to_utc_iso(occurred_at)}: Supabase unreachable")
 
 
 def _shutdown_source(store, role: str, source: FrameSource | None) -> None:
