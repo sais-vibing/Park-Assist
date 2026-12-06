@@ -1,15 +1,100 @@
-# backend/ (Step 3, not built yet)
+# backend/ (Step 3: Python AI backend)
 
-This folder is a placeholder. In Step 3 it becomes a small **Python FastAPI** service that:
+FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the backend secret key.
 
-1. Downloads the newest JPEG per camera role from the private Supabase bucket `live-frames`
-   (`epcet/entrance.jpg`, `epcet/slots.jpg`, `epcet/exit.jpg`), using the **service-role key from `.env`**
-   (never committed, never sent to a browser).
-2. Runs **OpenCV** + **Ultralytics YOLO** on the slot frame and checks each bay polygon from `slots.polygon`,
-   then writes `slots.status` and touches `camera_heartbeats`.
-3. Runs **PaddleOCR** on entry/exit frames, normalizes the plate (uppercase, no spaces/hyphens, never swap O/0 or I/1),
-   and opens/closes `parking_sessions` with a unique `event_uuid` (retries change nothing).
-4. Sends anything uncertain (unreadable, invalid, duplicate entry, unmatched exit) to `review_items`,
-   with the plate crop uploaded to the private `plate-crops` bucket.
+| File | What it does |
+|---|---|
+| `rules.py` | Pure business rules: UTC/IST time, exact `duration_seconds`, Indian plate normalization + quality gate, `SlotDebouncer` (3 occupied / 5 empty frames), `PlateVoter` (3 agreeing reads, 15 s cooldown), entry/exit routing. |
+| `db.py` | Supabase client + session state machine: `process_entry`, `process_exit`, review items with plate crops, slot status, camera heartbeats. |
+| `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (YOLO + `cv2.pointPolygonTest`), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
+| `main.py` | FastAPI: `GET /health`, `POST /api/v1/test-frame/{role}`. |
+| `run.py` | One launcher: 3 worker threads + the API on `http://127.0.0.1:8000`. |
+| `tests/test_rules.py` | Tests for the rules and the entry/exit routing (fake Supabase, no models needed). |
 
-No AI packages are installed in Step 1. Nothing here runs yet.
+## 1. Setup (once)
+
+All commands run from the repository root, `C:\dev\Park-Assist`.
+
+```powershell
+.venv\Scripts\python -m pip install -r backend\requirements.txt
+```
+
+PaddleOCR installs `opencv-contrib-python` (a GUI build). The project uses headless OpenCV only, so swap it back:
+
+```powershell
+.venv\Scripts\python -m pip uninstall -y opencv-contrib-python opencv-python
+```
+
+```powershell
+.venv\Scripts\python -m pip install --force-reinstall --no-deps opencv-python-headless
+```
+
+Create `backend\.env` from `backend\.env.example` and fill in `SUPABASE_URL` and `SUPABASE_SECRET_KEY`
+(Supabase → Project Settings → API Keys → secret key). `backend\.env` is git-ignored; the secret key never
+goes to a browser.
+
+YOLO weights are read from `models\yolo26n.pt` (git-ignored). If it is missing, `yolov8n.pt` is downloaded into `models\`.
+PaddleOCR downloads its small PP-OCRv5 mobile models into `%USERPROFILE%\.paddlex` on first use.
+
+## 2. Run
+
+```powershell
+.venv\Scripts\python backend\run.py
+```
+
+Open http://127.0.0.1:8000/health to see the workers, the loaded models and the Supabase check.
+Press `Ctrl+C` to stop: the API stops first, then every worker, and local cameras are marked offline.
+The first frame of each AI model takes a few seconds while it loads.
+
+## 3. Choose the camera for each role
+
+Set these in `backend\.env` (default `mobile` for all three):
+
+| Value | Camera |
+|---|---|
+| `mobile` | The phone. Open the admin dashboard on the phone, pick Entrance / Slots / Exit, press **Start streaming**. The backend reads `live-frames/<facility>/<role>.jpg` while that role's heartbeat is fresh (≤ 10 s). |
+| `0` | Laptop built-in webcam |
+| `1` | External USB webcam |
+
+```
+SLOTS_SOURCE=mobile
+ENTRANCE_SOURCE=0
+EXIT_SOURCE=1
+```
+
+Examples:
+
+- Phone for everything (default): leave all three as `mobile`. The phone streams one role at a time.
+- Laptop webcam watches the bays, phone at the gate: `SLOTS_SOURCE=0`, `ENTRANCE_SOURCE=mobile`.
+- Laptop webcam at the entrance, USB webcam at the exit: `ENTRANCE_SOURCE=0`, `EXIT_SOURCE=1`.
+
+Two roles may use the same index; they share one camera. For local cameras the backend writes
+`camera_heartbeats` itself (`webcam` for 0, `usb` for 1). For `mobile` the phone writes its own heartbeat,
+so a phone that stops streaming goes stale and customers see `unknown`, never an old `available`.
+
+## 4. Test an image without a camera
+
+Dry run (shows what would happen, writes nothing):
+
+```powershell
+curl.exe -F "file=@C:\path\to\car.jpg" http://127.0.0.1:8000/api/v1/test-frame/entrance
+```
+
+`{role}` is `slots`, `entrance` or `exit`. Add `?commit=true` to an entrance/exit test to really open or close a
+session (one frame skips the 3-read vote, so use it only for testing). Slot tests never write.
+
+## 5. Tests
+
+```powershell
+.venv\Scripts\python -m pytest backend\tests -q
+```
+
+## Rules the backend enforces
+
+- **Time:** stored as UTC ISO-8601; `duration_seconds = max(0, int((exit_at - entry_at).total_seconds()))`, correct across midnight. Shown to humans in `Asia/Kolkata`.
+- **Plates:** uppercase, no spaces/hyphens; a leading `IND` is removed only if the rest is a valid state or BH plate. `O`/`0` and `I`/`1` are never swapped. An invalid format or OCR confidence below 0.75 goes to `review_items` (`low_confidence_or_invalid_plate`).
+- **Entry:** an existing active session for the plate → review (`duplicate_active_session`); otherwise a new `active` session.
+- **Exit:** no active session → review (`unmatched_exit`); otherwise the session is closed with `exit_at` and `duration_seconds`.
+- **Idempotent:** every event has a deterministic `event_uuid`; retrying it never creates a second row.
+- **Slots:** a bay turns `occupied` after 3 occupied frames in a row, `available` after 5 empty frames in a row; `updated_at` is set by the database clock.
+- **Gate:** a plate needs 3 agreeing reads; the same plate is then ignored for 15 s; reads that never agree go to review.

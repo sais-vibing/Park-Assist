@@ -1,0 +1,496 @@
+"""Cameras and AI: where frames come from, which bays are taken, which plate is at the gate.
+
+    FrameSource   'mobile' (phone frames in Supabase live-frames) or a local OpenCV index (0, 1, ...)
+    SlotDetector  Ultralytics YOLO vehicles + cv2.pointPolygonTest against each bay polygon
+    PlateReader   OpenCV CLAHE + vehicle crop, then PaddleOCR (CPU, no angle/unwarp models)
+    run_slots / run_gate   the worker loops started by run.py (one thread each)
+
+Heavy libraries (cv2, ultralytics, paddleocr) are imported inside functions so that
+`rules.py` and the tests never need them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import threading
+import time
+from pathlib import Path
+
+import rules
+
+ROOT = Path(__file__).resolve().parent.parent
+MODELS = ROOT / "models"  # git-ignored; YOLO weights live here, never in backend/
+VEHICLE_CLASSES = [2, 3, 5, 7]  # COCO: car, motorcycle, bus, truck
+HEARTBEAT_EVERY = 2.0  # seconds; customers treat a camera as stale after 10 s
+NO_FRAME_RESET = 5.0  # no fresh frame for this long -> forget the debounce evidence
+
+# What /health reports. Each worker thread updates its own entry.
+STATUS: dict[str, dict] = {}
+MODEL_INFO: dict[str, str] = {}
+
+
+def source_spec(role: str) -> str:
+    """'mobile' or a camera index, from backend/.env: SLOTS_SOURCE, ENTRANCE_SOURCE, EXIT_SOURCE."""
+    return (os.environ.get(f"{role.upper()}_SOURCE") or "mobile").strip().lower()
+
+
+def decode_jpeg(data: bytes):
+    import cv2
+    import numpy as np
+
+    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+
+
+def encode_jpeg(image, quality: int = 85) -> bytes | None:
+    import cv2
+
+    if image is None or not image.size:
+        return None
+    ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes() if ok else None
+
+
+# ================================================================ frames ====
+class _LocalCamera:
+    """One OpenCV device read on its own thread, keeping only the newest frame.
+
+    Shared by every role that uses the same index, because Windows lets only one
+    VideoCapture open a webcam at a time.
+    """
+
+    _open: dict[int, "_LocalCamera"] = {}
+    _guard = threading.Lock()
+
+    @classmethod
+    def get(cls, index: int) -> "_LocalCamera":
+        with cls._guard:
+            cam = cls._open.get(index)
+            if cam is None:
+                cam = cls._open[index] = _LocalCamera(index)
+            cam.users += 1
+            return cam
+
+    def __init__(self, index: int):
+        import cv2
+
+        self.index, self.users = index, 0
+        # CAP_DSHOW opens Windows webcams in about a second instead of ten.
+        self.cap = cv2.VideoCapture(index, cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY)
+        if not self.cap.isOpened():
+            raise RuntimeError(f"cannot open camera index {index}")
+        self.frame, self.seq = None, 0
+        self._lock, self._stop = threading.Lock(), threading.Event()
+        threading.Thread(target=self._loop, name=f"camera-{index}", daemon=True).start()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            ok, frame = self.cap.read()
+            if not ok:
+                time.sleep(0.1)
+                continue
+            with self._lock:
+                self.frame, self.seq = frame, self.seq + 1
+
+    def latest(self):
+        with self._lock:
+            return self.frame, self.seq
+
+    def release(self) -> None:
+        with _LocalCamera._guard:
+            self.users -= 1
+            if self.users > 0:
+                return
+            _LocalCamera._open.pop(self.index, None)
+        self._stop.set()
+        time.sleep(0.2)
+        self.cap.release()
+
+
+class FrameSource:
+    """`read()` returns the newest NEW frame (BGR numpy array) or None. Never a backlog, never a repeat.
+
+    'mobile': the phone uploads live-frames/<facility>/<role>.jpg about once a second and keeps
+              camera_heartbeats fresh. We only download while that heartbeat is fresh.
+    '0', '1': a local webcam (0 = laptop camera, 1 = USB webcam).
+    """
+
+    def __init__(self, role: str, spec: str, store=None):
+        self.role, self.spec, self.store = role, spec, store
+        self.is_mobile = spec == "mobile"
+        self._last_hash = None
+        self._last_seq = 0
+        self._hb, self._hb_checked = None, 0.0
+        if self.is_mobile:
+            if store is None:
+                raise ValueError("mobile source needs a Supabase store")
+            self.source_type = "phone"
+            self.camera = None
+        else:
+            index = int(spec)
+            self.source_type = "webcam" if index == 0 else "usb"
+            self.camera = _LocalCamera.get(index)
+
+    def read(self):
+        return self._read_mobile() if self.is_mobile else self._read_local()
+
+    def _read_local(self):
+        frame, seq = self.camera.latest()
+        if frame is None or seq == self._last_seq:
+            return None
+        self._last_seq = seq
+        return frame.copy()
+
+    def _read_mobile(self):
+        now = time.time()
+        if now - self._hb_checked >= 1.0:  # heartbeat lookups at most once a second
+            self._hb_checked = now
+            try:
+                self._hb = self.store.camera_heartbeat(self.role)
+            except Exception:  # noqa: BLE001 - network hiccup: treat as "not live"
+                self._hb = None
+        if not rules.heartbeat_is_fresh(self._hb):
+            return None
+        try:
+            data = self.store.download_live_frame(self.role)
+        except Exception:  # noqa: BLE001 - no frame uploaded yet
+            return None
+        digest = hashlib.md5(data).hexdigest()  # noqa: S324 - change detection, not security
+        if digest == self._last_hash:
+            # Why: polling faster than the phone uploads would count ONE image several times,
+            # faking the 3-frame debounce and the 3-read plate vote.
+            return None
+        self._last_hash = digest
+        return decode_jpeg(data)
+
+    def close(self) -> None:
+        if self.camera is not None:
+            self.camera.release()
+
+
+# ================================================================== YOLO ====
+_yolo = None
+_yolo_lock = threading.Lock()  # one Ultralytics model is not safe to call from two threads at once
+
+
+def load_yolo():
+    """yolo26n.pt from models/ (the repo's weights); falls back to yolov8n.pt (downloaded into models/)."""
+    global _yolo
+    if _yolo is not None:
+        return _yolo
+    with _yolo_lock:
+        if _yolo is None:
+            from ultralytics import YOLO
+
+            MODELS.mkdir(exist_ok=True)
+            for name in ("yolo26n.pt", "yolov8n.pt"):
+                try:
+                    _yolo = YOLO(str(MODELS / name))
+                    MODEL_INFO["detector"] = name
+                    break
+                except Exception as err:  # noqa: BLE001 - try the backup model
+                    print(f"[vision] could not load {name}: {err}")
+            if _yolo is None:
+                raise RuntimeError("no YOLO model could be loaded")
+        return _yolo
+
+
+def detect_vehicles(frame, conf: float = 0.25) -> list[list[float]]:
+    """Pixel boxes [x1, y1, x2, y2] of every car / motorcycle / bus / truck."""
+    model = load_yolo()
+    with _yolo_lock:
+        result = model.predict(frame, classes=VEHICLE_CLASSES, conf=conf, imgsz=640, device="cpu", verbose=False)[0]
+    return result.boxes.xyxy.cpu().numpy().tolist()
+
+
+# ================================================================= slots ====
+def vehicle_point(box) -> tuple[float, float]:
+    """The point of a vehicle that should sit inside its bay: centre, a bit below the middle.
+
+    Why below: on an angled camera a car's roof leans over the next bay, its wheels do not.
+    """
+    x1, y1, x2, y2 = box
+    return (x1 + x2) / 2, y1 + (y2 - y1) * 0.6
+
+
+class SlotDetector:
+    """Per frame: which bay polygons contain a vehicle, smoothed by rules.SlotDebouncer."""
+
+    def __init__(self, polygons: dict[str, list]):
+        self.polygons = polygons
+        self.debouncer = rules.SlotDebouncer()
+
+    def set_polygons(self, polygons: dict[str, list]) -> None:
+        if polygons != self.polygons:
+            self.polygons = polygons
+            self.debouncer.reset()  # new layout: old evidence is meaningless
+
+    def raw_occupancy(self, frame, boxes=None) -> dict[str, bool]:
+        import cv2
+        import numpy as np
+
+        boxes = detect_vehicles(frame) if boxes is None else boxes
+        height, width = frame.shape[:2]
+        points = [vehicle_point(b) for b in boxes]
+        seen = {}
+        for slot_id, poly in self.polygons.items():
+            contour = np.array([[x * width, y * height] for x, y in poly], np.float32)
+            seen[slot_id] = any(cv2.pointPolygonTest(contour, p, False) >= 0 for p in points)
+        return seen
+
+    def update(self, frame) -> dict[str, str]:
+        return self.debouncer.update(self.raw_occupancy(frame))
+
+
+# ================================================================= plates ====
+_ocr = None
+_ocr_lock = threading.Lock()
+
+
+def load_ocr():
+    """PaddleOCR 3.x on CPU with the small mobile models.
+
+    Document orientation, unwarping and text-line angle models are OFF: a plate in a gate
+    camera is already upright, and skipping them keeps CPU latency low.
+    """
+    global _ocr
+    if _ocr is not None:
+        return _ocr
+    with _ocr_lock:
+        if _ocr is None:
+            os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+            _accept_headless_opencv()
+            from paddleocr import PaddleOCR
+
+            _ocr = PaddleOCR(
+                text_detection_model_name="PP-OCRv5_mobile_det",
+                text_recognition_model_name="PP-OCRv5_mobile_rec",
+                use_doc_orientation_classify=False,
+                use_doc_unwarping=False,
+                use_textline_orientation=False,  # the 3.x name for use_angle_cls
+                device="cpu",
+                # Why off: Paddle 3.x's oneDNN path crashes on Windows CPUs for these models
+                # ("ConvertPirAttribute2RuntimeAttribute not support"). Plain CPU kernels work.
+                enable_mkldnn=False,
+            )
+            MODEL_INFO["ocr"] = "PaddleOCR PP-OCRv5 mobile (cpu)"
+        return _ocr
+
+
+def _accept_headless_opencv() -> None:
+    """Let PaddleX run on opencv-python-headless.
+
+    PaddleX decides whether cv2 exists by looking up a package literally named
+    'opencv-contrib-python' (a GUI build) in the installed-package metadata, at import time,
+    in dozens of modules. Its OCR path only uses core cv2 functions. Project rule: headless
+    OpenCV only (CLAUDE.md #12), so for that ONE name we report the headless cv2 version.
+    Must run before anything imports paddlex / paddleocr.
+    """
+    import importlib.metadata as metadata
+
+    if getattr(metadata.version, "_park_assist", False):
+        return
+    import cv2
+
+    original = metadata.version
+
+    def version(name: str) -> str:
+        if name == "opencv-contrib-python":
+            return cv2.__version__
+        return original(name)
+
+    version._park_assist = True
+    metadata.version = version
+
+
+def enhance_low_light(image):
+    """CLAHE on the lightness channel only: lifts dusk/night contrast without shifting colours."""
+    import cv2
+
+    lightness, a, b = cv2.split(cv2.cvtColor(image, cv2.COLOR_BGR2LAB))
+    lightness = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(lightness)
+    return cv2.cvtColor(cv2.merge((lightness, a, b)), cv2.COLOR_LAB2BGR)
+
+
+def plate_region(frame, boxes):
+    """Where to look for the plate: the lower 60 % of the largest vehicle (plates sit low).
+
+    With no vehicle detected (e.g. a plate held up close to a test camera) use the whole frame.
+    Returns (crop, (x_offset, y_offset)).
+    """
+    if not boxes:
+        return frame, (0, 0)
+    x1, y1, x2, y2 = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+    h, w = frame.shape[:2]
+    top = int(y1 + (y2 - y1) * 0.4)
+    x1, x2, y2 = max(0, int(x1)), min(w, int(x2)), min(h, int(y2))
+    crop = frame[top:y2, x1:x2]
+    return (crop, (x1, top)) if crop.size else (frame, (0, 0))
+
+
+class PlateReader:
+    """One frame -> (plate_raw, confidence, crop_jpeg) or None."""
+
+    MIN_CHARS = 6  # shorter text is a sticker or a logo, not a plate
+
+    def read(self, frame):
+        boxes = detect_vehicles(frame)
+        region, _ = plate_region(frame, boxes)
+        region = enhance_low_light(region)
+        ocr = load_ocr()
+        with _ocr_lock:
+            results = ocr.predict(region)
+        lines = []
+        for res in results or []:
+            texts, scores = res.get("rec_texts") or [], res.get("rec_scores") or []
+            rec_boxes = res.get("rec_boxes")
+            rec_boxes = rec_boxes.tolist() if hasattr(rec_boxes, "tolist") else (rec_boxes or [])
+            for i, (text, score) in enumerate(zip(texts, scores)):
+                box = rec_boxes[i] if i < len(rec_boxes) else None
+                lines.append((str(text), float(score), box))
+        best = choose_plate(lines)
+        if best is None:
+            return None
+        text, score, used_boxes = best
+        return text, score, encode_jpeg(crop_boxes(region, used_boxes))
+
+
+def choose_plate(lines: list[tuple[str, float, list | None]]):
+    """Pick the plate text from OCR lines.
+
+    Indian plates are often two lines ('KA05 MN' over '1234'), so adjacent pairs are tried too.
+    A valid format wins; otherwise the most confident long-enough line is returned so the
+    quality gate can send it to review. Confidence of a pair = the weaker line (no optimism).
+    """
+    candidates = []
+    for text, score, box in lines:
+        candidates.append((text, score, [box]))
+    for (t1, s1, b1), (t2, s2, b2) in zip(lines, lines[1:]):
+        candidates.append((f"{t1} {t2}", min(s1, s2), [b1, b2]))
+    candidates = [c for c in candidates if len(rules.normalize_plate(c[0])) >= PlateReader.MIN_CHARS]
+    if not candidates:
+        return None
+    valid = [c for c in candidates if rules.is_valid_plate(rules.normalize_plate(c[0]))]
+    return max(valid or candidates, key=lambda c: c[1])
+
+
+def crop_boxes(image, boxes, pad: int = 12):
+    """Tight crop around the OCR boxes we used (for the Review Queue picture)."""
+    boxes = [b for b in boxes if b is not None and len(b) == 4]
+    if not boxes:
+        return image
+    h, w = image.shape[:2]
+    x1 = max(0, int(min(b[0] for b in boxes)) - pad)
+    y1 = max(0, int(min(b[1] for b in boxes)) - pad)
+    x2 = min(w, int(max(b[2] for b in boxes)) + pad)
+    y2 = min(h, int(max(b[3] for b in boxes)) + pad)
+    crop = image[y1:y2, x1:x2]
+    return crop if crop.size else image
+
+
+# =============================================================== workers ====
+def _status(role: str, **fields) -> None:
+    STATUS.setdefault(role, {}).update(fields)
+
+
+def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
+    """Slot worker: frame -> YOLO -> polygons -> debounce -> write only changed bays."""
+    spec = source_spec("slots")
+    _status("slots", source=spec, state="starting", frames=0, last_frame_at=None, error=None)
+    source = None
+    try:
+        source = FrameSource("slots", spec, store)
+        load_yolo()
+        detector = SlotDetector(store.slot_polygons())
+        written: dict[str, str] = {}
+        last_polygons = last_frame = last_beat = time.time()
+        _status("slots", state="running")
+        while not stop.is_set():
+            started = time.time()
+            if started - last_polygons >= 10:  # pick up polygons re-saved in the admin editor
+                last_polygons = started
+                try:
+                    detector.set_polygons(store.slot_polygons())
+                except Exception as err:  # noqa: BLE001 - keep the layout we have
+                    _status("slots", error=f"polygons: {err}")
+            frame = source.read()
+            if frame is None:
+                if started - last_frame > NO_FRAME_RESET:
+                    detector.debouncer.reset()  # camera quiet: evidence may be stale
+                    written.clear()
+            else:
+                last_frame = started
+                committed = detector.update(frame)
+                for slot_id, state in committed.items():
+                    if state != "unknown" and written.get(slot_id) != state:
+                        store.set_slot_status(slot_id, state)
+                        written[slot_id] = state
+                if not source.is_mobile and started - last_beat >= HEARTBEAT_EVERY:
+                    store.heartbeat("slots", source.source_type, True)
+                    last_beat = started
+                STATUS["slots"]["frames"] += 1
+                _status("slots", last_frame_at=rules.to_utc_iso(rules.utc_now()), bays=committed, error=None)
+            stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
+    except Exception as err:  # noqa: BLE001 - report on /health instead of dying silently
+        _status("slots", state="error", error=str(err))
+        raise
+    finally:
+        _shutdown_source(store, "slots", source)
+
+
+def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
+    """Entrance / exit worker: frame -> plate read -> 3-read vote (15 s cooldown) -> session or review."""
+    spec = source_spec(role)
+    _status(role, source=spec, state="starting", frames=0, events=0, last_frame_at=None, last_event=None, error=None)
+    source = None
+    try:
+        source = FrameSource(role, spec, store)
+        reader, voter = PlateReader(), rules.PlateVoter()
+        load_yolo()
+        load_ocr()
+        handle = store.process_entry if role == "entrance" else store.process_exit
+        crops: dict[str, bytes] = {}  # newest crop per normalized plate, for the review picture
+        last_beat = 0.0
+        _status(role, state="running")
+        while not stop.is_set():
+            started = time.time()
+            frame = source.read()
+            if frame is not None:
+                if not source.is_mobile and started - last_beat >= HEARTBEAT_EVERY:
+                    store.heartbeat(role, source.source_type, True)
+                    last_beat = started
+                STATUS[role]["frames"] += 1
+                _status(role, last_frame_at=rules.to_utc_iso(rules.utc_now()))
+                found = reader.read(frame)
+                if found:
+                    text, conf, crop = found
+                    key = rules.normalize_plate(text)
+                    crops.pop(key, None)
+                    crops[key] = crop
+                    while len(crops) > 20:
+                        crops.pop(next(iter(crops)))
+                    vote = voter.update(text, conf, started)
+                    if vote:
+                        result = handle(vote.plate_raw, vote.confidence, crops.get(rules.normalize_plate(vote.plate_raw)))
+                        STATUS[role]["events"] += 1
+                        _status(role, last_event=result, error=None)
+                        print(f"[{role}] {result}")
+            stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
+    except Exception as err:  # noqa: BLE001
+        _status(role, state="error", error=str(err))
+        raise
+    finally:
+        _shutdown_source(store, role, source)
+
+
+def _shutdown_source(store, role: str, source: FrameSource | None) -> None:
+    """Release the camera and, for a local one, tell customers it is offline right away."""
+    if source is not None:
+        source.close()
+    if source is not None and not source.is_mobile:
+        try:
+            store.heartbeat(role, source.source_type, False)
+        except Exception:  # noqa: BLE001 - shutting down anyway
+            pass
+    if STATUS.get(role, {}).get("state") != "error":
+        _status(role, state="stopped")
