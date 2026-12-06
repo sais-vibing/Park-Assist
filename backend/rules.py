@@ -202,15 +202,17 @@ class PlateVoter:
     * Reads that keep disagreeing (>= `unreadable_reads` of them spanning >= `unreadable_seconds`)
       -> one event with the most common text and confidence 0, so the quality gate sends it
       to a human. We never guess. Such "unreadable" events also respect the cooldown.
-    Window and timings suit both a phone (about 1 new frame a second) and a webcam (4-6 fps).
+    Why an 8 s window: a phone sends ~1 frame/s and download + YOLO + OCR takes ~1.5 s per frame,
+    so 5 reads span ~6-7 s. A shorter window made the "unreadable -> review" path unreachable.
     """
 
-    def __init__(self, agree: int = 3, window: float = 6.0, cooldown: float = 15.0,
+    def __init__(self, agree: int = 3, window: float = 8.0, cooldown: float = 15.0,
                  unreadable_reads: int = 5, unreadable_seconds: float = 4.0):
         self.agree, self.window, self.cooldown = agree, window, cooldown
         self.unreadable_reads, self.unreadable_seconds = unreadable_reads, unreadable_seconds
         self._reads: list[tuple[float, str, str, float]] = []  # (time, normalized, raw, confidence)
         self._last_event: dict[str, float] = {}  # normalized plate (or UNREADABLE) -> time of last event
+        self.last_status = ""  # what the last update did, for the live log: '2/3', 'cooldown', ...
 
     UNREADABLE = "<unreadable>"
 
@@ -232,15 +234,20 @@ class PlateVoter:
         return False
 
     def update(self, raw: str | None, confidence: float, now: float) -> PlateVote | None:
+        self.last_status = "no text"
         if not raw:
             return None
         normalized = normalize_plate(raw)
-        if not normalized or self._near_cooling_plate(normalized, now):
+        if not normalized:
+            return None
+        if self._near_cooling_plate(normalized, now):
+            self.last_status = "cooldown"
             return None
         self._reads = [r for r in self._reads if now - r[0] <= self.window]
         self._reads.append((now, normalized, raw, confidence))
 
         agreeing = [r for r in self._reads if r[1] == normalized]
+        self.last_status = f"{min(len(agreeing), self.agree)}/{self.agree}"
         if len(agreeing) >= self.agree:
             self._fire(normalized, now)
             return PlateVote(agreeing[-1][2], sum(r[3] for r in agreeing) / len(agreeing))
@@ -249,6 +256,7 @@ class PlateVoter:
         if (len(self._reads) >= self.unreadable_reads and span >= self.unreadable_seconds
                 and not self._cooling(self.UNREADABLE, now)):
             text = Counter(r[2] for r in self._reads).most_common(1)[0][0]
+            self.last_status = "unreadable"
             self._fire(self.UNREADABLE, now)
             return PlateVote(text, 0.0)
         return None

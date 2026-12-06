@@ -237,11 +237,13 @@ async function sendFrame() {
   if (cam.busy || !cam.streaming || !video.videoWidth) return;
   cam.busy = true;
   try {
-    const scale = Math.min(1, 960 / video.videoWidth);
+    // Cap the LONG side at 1280 px (not the width at 960): a landscape 1280x720 frame keeps full
+    // resolution, so a number plate stays large and sharp enough for OCR. ~300-400 KB per frame.
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
     canvas.width = Math.round(video.videoWidth * scale);
     canvas.height = Math.round(video.videoHeight * scale);
     canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.72));
+    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.8));
     if (!S.preview) {
       const { error } = await S.db.storage.from('live-frames').upload(`${FAC}/${cam.role}.jpg`, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
       if (error) throw error;

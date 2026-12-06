@@ -129,6 +129,17 @@ def test_voter_needs_3_agreeing_reads_then_cools_down_15s():
     assert v.update("KA05MN1234", 0.9, 16.3) is not None
 
 
+def test_voter_reports_progress_for_the_live_log():
+    v = rules.PlateVoter()
+    statuses = []
+    for t, raw in ((0.0, "AP04 AK 3850"), (1.0, "AP04AK3850"), (2.0, "AP04-AK-3850"), (3.0, "AP04AK3850")):
+        v.update(raw, 0.95, t)
+        statuses.append(v.last_status)
+    assert statuses == ["1/3", "2/3", "3/3", "cooldown"]
+    v.update(None, 0.0, 4.0)
+    assert v.last_status == "no text"
+
+
 def test_voter_ignores_misreads_of_a_cooling_plate():
     v = rules.PlateVoter()
     assert [v.update("KA05MN1234", 0.9, t) for t in (0.0, 1.0, 2.0)][-1] is not None
@@ -146,6 +157,14 @@ def test_voter_routes_endless_disagreement_to_review():
     assert results[4] == rules.PlateVote("KA05MN1284", 0.0)  # confidence 0 -> quality gate fails
     more = [v.update(r, 0.6, 5.0 + i) for i, r in enumerate(reads)]
     assert more == [None] * 5  # unreadable events are rate-limited by the cooldown too
+
+
+def test_voter_reaches_review_at_slow_phone_pace():
+    v = rules.PlateVoter()
+    reads = ["APO4.AK3850", "APO4AK385O", "AP04.AK3B50", "APO4AK3B50", "AP0AAK3850"]
+    results = [v.update(r, 0.9, i * 1.6) for i, r in enumerate(reads)]  # ~1.6 s per processed frame
+    assert results[:4] == [None] * 4
+    assert results[4] is not None and results[4].confidence == 0.0
 
 
 def test_voter_agrees_at_phone_pace():

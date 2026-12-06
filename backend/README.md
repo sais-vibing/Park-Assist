@@ -44,7 +44,24 @@ PaddleOCR downloads its small PP-OCRv5 mobile models into `%USERPROFILE%\.paddle
 
 Open http://127.0.0.1:8000/health to see the workers, the loaded models and the Supabase check.
 Press `Ctrl+C` to stop: the API stops first, then every worker, and local cameras are marked offline.
-The first frame of each AI model takes a few seconds while it loads.
+Loading and warming up the models takes about 20 s; wait for the `ready:` lines before streaming.
+Always start it with `.venv\Scripts\python`, and restart it after pulling new code.
+
+The terminal shows every phone frame as it is read:
+
+```
+10:59:43 [entrance] phone live: reading live-frames/epcet/entrance.jpg
+10:59:48 [entrance] frame 720x1280 216 KB | OCR 'AP04 AK 3850' 0.94 -> AP04AK3850 (valid) | vote 1/3
+10:59:49 [entrance] frame 720x1280 271 KB | OCR 'AP04 AK 3850' 0.98 -> AP04AK3850 (valid) | vote 2/3
+10:59:50 [entrance] frame 720x1280 192 KB | OCR 'AP04 AK 3850' 0.98 -> AP04AK3850 (valid) | vote 3/3
+10:59:50 [entrance] EVENT open_session | plate AP04AK3850 | event 74efc853
+10:59:51 [entrance] frame 720x1280 198 KB | OCR 'AP04 AK 3850' 0.97 -> AP04AK3850 (valid) | vote cooldown
+11:00:37 [slots] frame 720x1280 261 KB | 1 vehicles | in bays: A1 | saved: A1->occupied
+```
+
+`waiting for phone ...` means that role's heartbeat is off or older than 10 s: on the phone, pick the matching
+mode (Entry Camera = `entrance`) and press **Start streaming**. Webcams log only frames with plate text
+(gates) or bay changes (slots). Errors are printed as `ERROR ...` and shown on `/health`.
 
 ## 3. Choose the camera for each role
 

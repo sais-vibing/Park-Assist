@@ -30,6 +30,11 @@ STATUS: dict[str, dict] = {}
 MODEL_INFO: dict[str, str] = {}
 
 
+def log(role: str, message: str) -> None:
+    """One terminal line, local time first: '10:42:07 [entrance] ...'."""
+    print(f"{time.strftime('%H:%M:%S')} [{role}] {message}", flush=True)
+
+
 def source_spec(role: str) -> str:
     """'mobile' or a camera index, from backend/.env: SLOTS_SOURCE, ENTRANCE_SOURCE, EXIT_SOURCE."""
     return (os.environ.get(f"{role.upper()}_SOURCE") or "mobile").strip().lower()
@@ -110,10 +115,13 @@ class _LocalCamera:
 class FrameSource:
     """`read()` returns the newest NEW frame (BGR numpy array) or None. Never a backlog, never a repeat.
 
-    'mobile': the phone uploads live-frames/<facility>/<role>.jpg about once a second and keeps
-              camera_heartbeats fresh. We only download while that heartbeat is fresh.
+    'mobile': the phone uploads live-frames/<facility>/<role>.jpg about once a second, then writes
+              its camera_heartbeats row. We poll that small row and download the JPEG only when
+              last_seen_at has moved on (a new upload) and is fresh (<= 10 s).
     '0', '1': a local webcam (0 = laptop camera, 1 = USB webcam).
     """
+
+    HEARTBEAT_POLL = 0.3  # seconds between heartbeat lookups in mobile mode
 
     def __init__(self, role: str, spec: str, store=None):
         self.role, self.spec, self.store = role, spec, store
@@ -121,15 +129,20 @@ class FrameSource:
         self._last_hash = None
         self._last_seq = 0
         self._hb, self._hb_checked = None, 0.0
+        self._last_beat_used = None  # last_seen_at of the upload we already downloaded
+        self._phone_state = ""  # 'live' / 'waiting' / 'error': logged only when it changes
+        self.last_frame_bytes = 0
         if self.is_mobile:
             if store is None:
                 raise ValueError("mobile source needs a Supabase store")
             self.source_type = "phone"
             self.camera = None
+            self.path = f"live-frames/{store.facility_id}/{role}.jpg"
         else:
             index = int(spec)
             self.source_type = "webcam" if index == 0 else "usb"
             self.camera = _LocalCamera.get(index)
+            self.path = f"camera index {index}"
 
     def read(self):
         return self._read_mobile() if self.is_mobile else self._read_local()
@@ -141,26 +154,43 @@ class FrameSource:
         self._last_seq = seq
         return frame.copy()
 
+    def _phone(self, state: str, detail: str) -> None:
+        if state != self._phone_state:
+            self._phone_state = state
+            log(self.role, detail)
+
     def _read_mobile(self):
         now = time.time()
-        if now - self._hb_checked >= 1.0:  # heartbeat lookups at most once a second
-            self._hb_checked = now
-            try:
-                self._hb = self.store.camera_heartbeat(self.role)
-            except Exception:  # noqa: BLE001 - network hiccup: treat as "not live"
-                self._hb = None
-        if not rules.heartbeat_is_fresh(self._hb):
+        if now - self._hb_checked < self.HEARTBEAT_POLL:
             return None
+        self._hb_checked = now
+        try:
+            self._hb = self.store.camera_heartbeat(self.role)
+        except Exception as err:  # noqa: BLE001 - network hiccup: treat as "not live"
+            self._phone("error", f"cannot read camera_heartbeats: {err}")
+            return None
+        if not rules.heartbeat_is_fresh(self._hb):
+            seen = (self._hb or {}).get("last_seen_at") or "never"
+            self._phone("waiting", f"waiting for phone: open the admin dashboard, pick this mode, press "
+                                   f"Start streaming (heartbeat active={bool((self._hb or {}).get('is_active'))}, "
+                                   f"last seen {seen})")
+            return None
+        beat = self._hb.get("last_seen_at")
+        if beat == self._last_beat_used:
+            return None  # no new upload since the frame we already have
         try:
             data = self.store.download_live_frame(self.role)
-        except Exception:  # noqa: BLE001 - no frame uploaded yet
+        except Exception as err:  # noqa: BLE001 - e.g. no frame uploaded yet
+            self._phone("error", f"phone heartbeat is live but {self.path} cannot be downloaded: {err}")
             return None
+        self._last_beat_used = beat
+        self._phone("live", f"phone live: reading {self.path}")
         digest = hashlib.md5(data).hexdigest()  # noqa: S324 - change detection, not security
         if digest == self._last_hash:
-            # Why: polling faster than the phone uploads would count ONE image several times,
-            # faking the 3-frame debounce and the 3-read plate vote.
+            # Why: counting ONE image twice would fake the 3-frame debounce and the 3-read vote.
             return None
         self._last_hash = digest
+        self.last_frame_bytes = len(data)
         return decode_jpeg(data)
 
     def close(self) -> None:
@@ -189,10 +219,22 @@ def load_yolo():
                     MODEL_INFO["detector"] = name
                     break
                 except Exception as err:  # noqa: BLE001 - try the backup model
-                    print(f"[vision] could not load {name}: {err}")
+                    log("vision", f"could not load {name}: {err}")
             if _yolo is None:
                 raise RuntimeError("no YOLO model could be loaded")
+            _warm_up(lambda img: _yolo.predict(img, imgsz=640, device="cpu", verbose=False))
         return _yolo
+
+
+def _warm_up(predict) -> None:
+    """Run a model once on a blank picture while loading.
+
+    Why: the first real call is several seconds slower; on a phone stream that delay pushed
+    the first read out of the 3-read voting window.
+    """
+    import numpy as np
+
+    predict(np.full((320, 320, 3), 255, np.uint8))
 
 
 def detect_vehicles(frame, conf: float = 0.25) -> list[list[float]]:
@@ -264,7 +306,10 @@ def load_ocr():
 
             _ocr = PaddleOCR(
                 text_detection_model_name="PP-OCRv5_mobile_det",
-                text_recognition_model_name="PP-OCRv5_mobile_rec",
+                # English recognizer: plates are A-Z/0-9 only. The default multilingual model read
+                # a real 'AP04 AK 3850' as 'APO4.AK3850' (letter O, rivet as '.'); this one reads it
+                # correctly at 0.98. We never repair O/0 ourselves, so the model must get it right.
+                text_recognition_model_name="en_PP-OCRv5_mobile_rec",
                 use_doc_orientation_classify=False,
                 use_doc_unwarping=False,
                 use_textline_orientation=False,  # the 3.x name for use_angle_cls
@@ -273,7 +318,8 @@ def load_ocr():
                 # ("ConvertPirAttribute2RuntimeAttribute not support"). Plain CPU kernels work.
                 enable_mkldnn=False,
             )
-            MODEL_INFO["ocr"] = "PaddleOCR PP-OCRv5 mobile (cpu)"
+            _warm_up(_ocr.predict)
+            MODEL_INFO["ocr"] = "PaddleOCR PP-OCRv5 mobile det + en rec (cpu)"
         return _ocr
 
 
@@ -393,6 +439,25 @@ def _status(role: str, **fields) -> None:
     STATUS.setdefault(role, {}).update(fields)
 
 
+_last_error: dict[str, tuple[str, float]] = {}
+
+
+def _report_error(role: str, err: Exception | str) -> None:
+    """Show a loop error on /health AND in the terminal (the same message at most every 10 s)."""
+    text = str(err)
+    _status(role, error=text)
+    last = _last_error.get(role)
+    if last is None or last[0] != text or time.time() - last[1] >= 10:
+        _last_error[role] = (text, time.time())
+        log(role, f"ERROR {text}")
+
+
+def _frame_label(frame, source: FrameSource) -> str:
+    height, width = frame.shape[:2]
+    size = f" {source.last_frame_bytes // 1024} KB" if source.is_mobile else ""
+    return f"frame {width}x{height}{size}"
+
+
 def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
     """Slot worker: frame -> YOLO -> polygons -> debounce -> write only changed bays.
 
@@ -404,21 +469,24 @@ def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
     source = None
     try:
         source = FrameSource("slots", spec, store)
+        log("slots", f"loading YOLO ... (source: {spec}, {source.path})")
         load_yolo()
         detector = SlotDetector(store.slot_polygons())
     except Exception as err:  # noqa: BLE001 - report on /health instead of dying silently
         _status("slots", state="error", error=str(err))
+        log("slots", f"FAILED to start: {err}")
         _shutdown_source(store, "slots", source)
         raise
     written: dict[str, str] = {}  # what Supabase holds now, so only changes are written
     clock = {"polygons": time.time(), "frame": time.time(), "beat": 0.0}
     _status("slots", state="running")
+    log("slots", f"ready: {len(detector.polygons)} bay polygons, {MODEL_INFO.get('detector')}")
     while not stop.is_set():
         started = time.time()
         try:
             _slots_step(store, source, detector, written, clock, started)
         except Exception as err:  # noqa: BLE001 - e.g. network blip: retry on the next frame
-            _status("slots", error=str(err))
+            _report_error("slots", err)
         stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
     _shutdown_source(store, "slots", source)
 
@@ -434,16 +502,24 @@ def _slots_step(store, source: FrameSource, detector: SlotDetector, written: dic
             written.clear()
         return
     clock["frame"] = now
-    committed = detector.update(frame)
+    boxes = detect_vehicles(frame)
+    seen = detector.raw_occupancy(frame, boxes)
+    committed = detector.debouncer.update(seen)
     STATUS["slots"]["frames"] += 1
     _status("slots", last_frame_at=rules.to_utc_iso(rules.utc_now()), bays=committed)
     if not source.is_mobile and now - clock["beat"] >= HEARTBEAT_EVERY:
         store.heartbeat("slots", source.source_type, True)
         clock["beat"] = now
+    changed = []
     for slot_id, state in committed.items():
         if state != "unknown" and written.get(slot_id) != state:
             store.set_slot_status(slot_id, state)
             written[slot_id] = state  # only after a successful write, so a failed one is retried
+            changed.append(f"{slot_id}->{state}")
+    if source.is_mobile or changed:  # a phone sends ~1 frame/s; a webcam logs only changes
+        inside = " ".join(sorted(b for b, yes in seen.items() if yes)) or "none"
+        log("slots", f"{_frame_label(frame, source)} | {len(boxes)} vehicles | in bays: {inside}"
+                     f" | saved: {' '.join(changed) or 'no change'}")
     _status("slots", error=None)
 
 
@@ -454,10 +530,12 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
     source = None
     try:
         source = FrameSource(role, spec, store)
+        log(role, f"loading YOLO + PaddleOCR ... (source: {spec}, {source.path})")
         load_yolo()
         load_ocr()
     except Exception as err:  # noqa: BLE001
         _status(role, state="error", error=str(err))
+        log(role, f"FAILED to start: {err}")
         _shutdown_source(store, role, source)
         raise
     reader, voter = PlateReader(), rules.PlateVoter()
@@ -465,6 +543,7 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
     crops: dict[str, bytes] = {}  # newest crop per normalized plate, for the review picture
     last_beat = 0.0
     _status(role, state="running")
+    log(role, f"ready: {MODEL_INFO.get('detector')} + {MODEL_INFO.get('ocr')}")
     while not stop.is_set():
         started = time.time()
         try:
@@ -477,6 +556,10 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
                 _status(role, last_frame_at=rules.to_utc_iso(rules.utc_now()))
                 found = reader.read(frame)
                 vote = None
+                if not found:
+                    voter.update(None, 0.0, started)
+                    if source.is_mobile:  # a webcam logs only frames with text, to keep it readable
+                        log(role, f"{_frame_label(frame, source)} | OCR: no plate text")
                 if found:
                     text, conf, crop = found
                     key = rules.normalize_plate(text)
@@ -485,11 +568,16 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
                     while len(crops) > 20:
                         crops.pop(next(iter(crops)))
                     vote = voter.update(text, conf, started)
+                    check = rules.check_plate(text, conf)
+                    verdict = "valid" if check.valid else (
+                        "low confidence" if rules.is_valid_plate(check.plate_normalized) else "invalid format")
+                    log(role, f"{_frame_label(frame, source)} | OCR {text!r} {conf:.2f} -> "
+                              f"{check.plate_normalized} ({verdict}) | vote {voter.last_status}")
                 if vote:
                     crop = crops.get(rules.normalize_plate(vote.plate_raw))
                     _deliver(role, handle, vote, crop, stop)
         except Exception as err:  # noqa: BLE001 - e.g. network blip: keep watching
-            _status(role, error=str(err))
+            _report_error(role, err)
         stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
     _shutdown_source(store, role, source)
 
@@ -505,15 +593,16 @@ def _deliver(role: str, handle, vote: rules.PlateVote, crop: bytes | None, stop:
         try:
             result = handle(vote.plate_raw, vote.confidence, crop, occurred_at=occurred_at)
         except Exception as err:  # noqa: BLE001
-            _status(role, error=f"event not saved yet (attempt {attempt + 1}): {err}")
+            _report_error(role, f"event not saved yet (attempt {attempt + 1}/4): {err}")
             if stop.wait(2.0 * (attempt + 1)):
                 break
             continue
         STATUS[role]["events"] += 1
         _status(role, last_event=result, error=None)
-        print(f"[{role}] {result}")
+        reason = f" | reason {result['reason']}" if result.get("reason") else ""
+        log(role, f"EVENT {result['action']} | plate {result.get('plate')}{reason} | event {result['event_uuid'][:8]}")
         return
-    print(f"[{role}] could not save {vote.plate_raw!r} at {rules.to_utc_iso(occurred_at)}: Supabase unreachable")
+    log(role, f"LOST {vote.plate_raw!r} at {rules.to_utc_iso(occurred_at)}: Supabase unreachable after 4 tries")
 
 
 def _shutdown_source(store, role: str, source: FrameSource | None) -> None:
