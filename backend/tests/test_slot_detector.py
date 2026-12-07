@@ -106,12 +106,7 @@ def load(name):
     return cv2.imread(str(DATA / f"{name}.png"))
 
 
-@needs_images
-def test_real_empty_lot_bays_match_the_painted_lines():
-    result = vision.detect_slot_polygons(load("empty_lot"))
-    assert result["ok"] is True
-    polys = result["polygons"]
-    h, w = load("empty_lot").shape[:2]
+def assert_on_painted_lines(polys, w, h):
     # Painted dividers measured on the photo (pixels): rows A x 185-616, B x 1086-1518.
     dividers = [70, 238, 402, 569, 729, 887]
     for row, (x0, x1) in (("A", (185, 616)), ("B", (1086, 1518))):
@@ -122,9 +117,24 @@ def test_real_empty_lot_bays_match_the_painted_lines():
 
 
 @needs_images
-@pytest.mark.parametrize("name", ["three_cars", "angled_three_cars"])
-def test_real_parked_or_angled_views_fall_back_to_manual(name):
-    assert vision.detect_slot_polygons(load(name))["ok"] is False
+def test_real_empty_lot_bays_match_the_painted_lines():
+    result = vision.detect_slot_polygons(load("empty_lot"))
+    assert result["ok"] is True
+    assert_on_painted_lines(result["polygons"], *load("empty_lot").shape[1::-1])
+
+
+@needs_images
+def test_real_parked_lot_is_right_or_refused():
+    # Today parked cars make the detector refuse (use an empty lot); a future version may succeed,
+    # but it must then be right, never a wrong layout.
+    result = vision.detect_slot_polygons(load("three_cars"))
+    if result["ok"]:
+        assert_on_painted_lines(result["polygons"], *load("three_cars").shape[1::-1])
+
+
+@needs_images
+def test_real_angled_view_falls_back_to_manual():
+    assert vision.detect_slot_polygons(load("angled_three_cars"))["ok"] is False
 
 
 @needs_images

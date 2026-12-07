@@ -118,6 +118,7 @@ any corner. If nothing comes back within 8 s, the page says so: use **Auto-Place
 11:05:40 [slots] AUTO-DETECT failed: Could not detect clear bay lines — use manual grid or drag corners (polygons unchanged)
 ```
 
+- Run it on an **empty** lot. With cars parked on or near the lines it currently refuses and you place the bays by hand.
 - The backend must be running (`backend\run.py`); a request left over from before it started is deleted, never run.
 - With `SLOTS_SOURCE=0` or `1` the worker analyses its **own** webcam frame, so the bays match the camera that judges them.
 - What it looks for: a top-down view, row A on the left and row B on the right, each with 6 bright painted divider lines
