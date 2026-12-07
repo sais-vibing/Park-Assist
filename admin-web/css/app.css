@@ -195,6 +195,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .rec i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: .3; } }
 .cam-side { display: grid; gap: 18px; }
+#polyPanel .btn-ghost { height: auto; min-height: 40px; padding: 9px 12px; line-height: 1.25; }
 .stats { display: grid; gap: 8px; }
 .stats div { display: flex; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
 .stats dt { color: var(--muted); }

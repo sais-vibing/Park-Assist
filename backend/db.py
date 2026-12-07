@@ -20,6 +20,7 @@ import rules
 ENV_FILE = Path(__file__).resolve().parent / ".env"
 PLATE_CROPS = "plate-crops"
 LIVE_FRAMES = "live-frames"
+DETECT_REQUEST = "detect_slots_request.json"
 UNIQUE_VIOLATION = "23505"  # Postgres error code: a unique index refused the row
 
 
@@ -181,6 +182,12 @@ class ParkingStore:
         res = self.client.table("slots").select("id, polygon").eq("facility_id", self.facility_id).execute()
         return {r["id"]: r["polygon"] for r in res.data if isinstance(r.get("polygon"), list) and len(r["polygon"]) >= 3}
 
+    def set_slot_polygons(self, polygons: dict[str, list]) -> None:
+        """Save auto-detected bay polygons. Each update fires Realtime, so the admin editor snaps to them."""
+        for slot_id, polygon in polygons.items():
+            self.client.table("slots").update({"polygon": polygon}).eq("id", slot_id).eq(
+                "facility_id", self.facility_id).execute()
+
     def set_slot_status(self, slot_id: str, status: str) -> None:
         # updated_at is stamped by the database trigger (server clock), never by this machine.
         self.client.table("slots").update({"status": status}).eq("id", slot_id).eq(
@@ -203,3 +210,22 @@ class ParkingStore:
 
     def download_live_frame(self, role: str) -> bytes:
         return self.client.storage.from_(LIVE_FRAMES).download(f"{self.facility_id}/{role}.jpg")
+
+    # ------------------------------------------- auto-detect trigger file ----
+    # The admin page asks for slot auto-detection by uploading live-frames/<facility>/detect_slots_request.json
+    # (no new tables). The slots worker polls for it, deletes it, and runs the detector.
+    def _detect_request_path(self) -> str:
+        return f"{self.facility_id}/{DETECT_REQUEST}"
+
+    def detect_request(self) -> bytes | None:
+        """The pending request file's bytes, or None when there is none (the normal case)."""
+        try:
+            return self.client.storage.from_(LIVE_FRAMES).download(self._detect_request_path())
+        except Exception as err:
+            text = str(err).lower()
+            if "not found" in text or "404" in text or "does not exist" in text:
+                return None
+            raise
+
+    def clear_detect_request(self) -> None:
+        self.client.storage.from_(LIVE_FRAMES).remove([self._detect_request_path()])

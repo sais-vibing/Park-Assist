@@ -59,6 +59,7 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'slots' }, ({ new: row }) => {
       if (!row?.id) return;
       const i = S.slots.findIndex((s) => s.id === row.id);
+      if (detect.pending && i >= 0 && S.slots[i].status === row.status) detectArrived(row);
       if (i >= 0) S.slots[i] = row; else S.slots.push(row);
       renderParking();
     })
@@ -357,6 +358,88 @@ async function savePoly() {
   $('polyMsg').textContent = failed.length ? `Could not save ${failed.length} bays: ${failed[0].error.message}` : `Saved 10 polygons at ${fmtIST(new Date().toISOString())} IST.`;
 }
 
+// ---------------- Auto-Detect Slots (OpenCV in the backend) ----------------
+// No new tables: we upload the frame to live-frames/epcet/slots.jpg plus a tiny request file. The backend's
+// slots worker sees the request, finds the painted lines, and writes slots.polygon. Those 10 writes arrive
+// here over Realtime and snap onto the editor, where every corner can still be dragged by hand.
+const DETECT_REQUEST = `${FAC}/detect_slots_request.json`;
+const DETECT_TIMEOUT_MS = 8000;
+const FALLBACK_HINT = 'Use “Auto-Place 2×5 Grid” or drag the corners by hand, then Save polygons.';
+const detect = { pending: false, got: {}, timer: null };
+const grabCanvas = document.createElement('canvas');
+
+function setDetectPending(on) {
+  detect.pending = on;
+  $('autoDetect').disabled = on;
+  $('savePoly').disabled = on; // a manual Save now would be mistaken for detected polygons
+  $('autoDetect').textContent = on ? 'Detecting…' : 'Auto-Detect Slots';
+}
+
+// A Realtime slots UPDATE whose status did not change is a polygon write (the worker only writes a
+// status when it changes). Identical polygons still count: the row is updated, so an event fires.
+function detectArrived(row) {
+  if (!Array.isArray(row.polygon) || row.polygon.length !== 4) return;
+  detect.got[row.id] = row.polygon;
+  if (Object.keys(detect.got).length >= S.slots.length) finishDetect(true);
+}
+
+function finishDetect(ok) {
+  clearTimeout(detect.timer);
+  const got = detect.got;
+  setDetectPending(false);
+  if (ok) {
+    Object.entries(got).forEach(([id, poly]) => { S.poly[id] = poly.map((pt) => [...pt]); });
+    renderPoly();
+    $('polyMsg').textContent = `Auto-detected ${Object.keys(got).length} bays at ${fmtIST(new Date().toISOString())} IST and saved them. Drag any corner to adjust, then Save polygons.`;
+    return;
+  }
+  // No answer in time: detection found no clean 2×5 layout, or the backend is not running.
+  S.db.storage.from('live-frames').remove([DETECT_REQUEST]).catch(() => {}); // never leave a stale request behind
+  if (Object.keys(got).length) { loadSavedPoly(); renderPoly(); } // a partial write: show what is really saved
+  $('polyMsg').textContent = `No bay lines came back within 8 s (the lines were not clear enough, or the backend is not running). ${FALLBACK_HINT}`;
+}
+
+function grabFrameJpeg() {
+  const scale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight)); // bucket limit is 2 MB
+  grabCanvas.width = Math.round(video.videoWidth * scale);
+  grabCanvas.height = Math.round(video.videoHeight * scale);
+  grabCanvas.getContext('2d').drawImage(video, 0, 0, grabCanvas.width, grabCanvas.height);
+  return new Promise((r) => grabCanvas.toBlob(r, 'image/jpeg', 0.9));
+}
+
+async function autoDetectSlots() {
+  if (S.preview) {
+    $('polyMsg').textContent = `Auto-Detect needs Supabase and the backend, so it is off in the local preview. ${FALLBACK_HINT}`;
+    return;
+  }
+  if (detect.pending) return;
+  const haveCamera = Boolean(cam.stream && video.videoWidth);
+  if (!haveCamera && !isFresh(S.hb.slots)) {
+    $('polyMsg').textContent = 'Open the camera here (or stream Slot Monitoring from the phone) so there is a frame to analyse.';
+    return;
+  }
+  detect.got = {};
+  setDetectPending(true);
+  try {
+    if (haveCamera) {
+      $('polyMsg').textContent = 'Uploading the current frame…';
+      const frame = await grabFrameJpeg();
+      const up = await S.db.storage.from('live-frames').upload(`${FAC}/slots.jpg`, frame, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
+      if (up.error) throw up.error;
+    }
+    const body = JSON.stringify({ requested_at: new Date().toISOString(), frame: haveCamera ? 'admin camera' : 'phone stream' });
+    // Why labelled image/jpeg: the live-frames bucket only accepts image/jpeg (supabase/schema.sql), and the
+    // schema stays unchanged. The backend reads this small file as JSON whatever its label says.
+    const req = await S.db.storage.from('live-frames').upload(DETECT_REQUEST, new Blob([body], { type: 'image/jpeg' }), { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
+    if (req.error) throw req.error;
+    $('polyMsg').textContent = 'Finding the painted bay lines… (up to 8 s)';
+    detect.timer = setTimeout(() => finishDetect(false), DETECT_TIMEOUT_MS);
+  } catch (e) {
+    setDetectPending(false);
+    $('polyMsg').textContent = `Could not send the request: ${e.message || e}. ${FALLBACK_HINT}`;
+  }
+}
+
 // ---------------- Sessions ----------------
 function renderSessions() {
   const q = normPlate($('sessSearch').value);
@@ -471,6 +554,7 @@ function wire() {
   $('autoGrid').addEventListener('click', () => { S.poly = autoGrid(); renderPoly(); $('polyMsg').textContent = 'Grid placed. Drag corners, then Save.'; });
   $('resetPoly').addEventListener('click', () => { loadSavedPoly(); renderPoly(); $('polyMsg').textContent = 'Reloaded the saved polygons.'; });
   $('savePoly').addEventListener('click', savePoly);
+  $('autoDetect').addEventListener('click', autoDetectSlots);
   addEventListener('pagehide', () => { stopStreaming(); closeTracks(); });
 
   const seg = (id, key, render) => $(id).addEventListener('click', (e) => {

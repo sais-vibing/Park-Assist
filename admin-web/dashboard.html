@@ -146,11 +146,12 @@
             </div>
             <div class="panel" id="polyPanel">
               <h2>Slot Polygon Editor</h2>
-              <p class="small muted">Drag the yellow corners onto the painted bays. Coordinates are saved as 0–1 fractions of the frame.</p>
+              <p class="small muted">Auto-Detect finds the painted bay lines in the current frame (the backend must be running). Or place the grid yourself. Either way, drag the yellow corners to adjust. Coordinates are saved as 0–1 fractions of the frame.</p>
               <div class="row">
+                <button class="btn-ghost" id="autoDetect">Auto-Detect Slots</button>
                 <button class="btn-ghost" id="autoGrid">Auto-Place 2×5 Grid</button>
-                <button class="btn-ghost" id="resetPoly">Reload saved</button>
               </div>
+              <button class="btn-ghost wide" id="resetPoly">Reload saved</button>
               <button class="btn-yellow wide" id="savePoly">Save polygons</button>
               <p class="small muted" id="polyMsg"></p>
             </div>

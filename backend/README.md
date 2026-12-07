@@ -6,10 +6,11 @@ FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the ba
 |---|---|
 | `rules.py` | Pure business rules: UTC/IST time, exact `duration_seconds`, Indian plate normalization + quality gate, `SlotDebouncer` (3 occupied / 5 empty frames), `PlateVoter` (3 agreeing reads, 15 s cooldown), entry/exit routing. |
 | `db.py` | Supabase client + session state machine: `process_entry`, `process_exit`, review items with plate crops, slot status, camera heartbeats. |
-| `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (YOLO + `cv2.pointPolygonTest`), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
-| `main.py` | FastAPI: `GET /health`, `POST /api/v1/test-frame/{role}`. |
+| `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (YOLO + `cv2.pointPolygonTest`), `detect_slot_polygons` (OpenCV painted-line bay finder), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
+| `main.py` | FastAPI: `GET /health`, `POST /api/v1/test-frame/{role}`, `POST /api/v1/auto-detect-slots`. |
 | `run.py` | One launcher: 3 worker threads + the API on `http://127.0.0.1:8000`. |
 | `tests/test_rules.py` | Tests for the rules and the entry/exit routing (fake Supabase, no models needed). |
+| `tests/test_vision.py` | Auto-detect tests: synthetic 2×5 lots, blank/noise/partial fallbacks, the trigger handler, the endpoint. |
 
 ## 1. Setup (once)
 
@@ -100,7 +101,38 @@ curl.exe -F "file=@C:\path\to\car.jpg" http://127.0.0.1:8000/api/v1/test-frame/e
 `{role}` is `slots`, `entrance` or `exit`. Add `?commit=true` to an entrance/exit test to really open or close a
 session (one frame skips the 3-read vote, so use it only for testing). Slot tests never write.
 
-## 5. Tests
+## 5. Auto-detect the 10 bay polygons
+
+**From the admin dashboard (phone or laptop):** Camera → *Slot Monitoring* → **Auto-Detect Slots**. The page uploads
+the current frame to `live-frames/epcet/slots.jpg` and a small request file `live-frames/epcet/detect_slots_request.json`
+(no new tables). About once a second the slots worker looks for that file, deletes it, runs `detect_slot_polygons()` and,
+if the result is clean, writes all 10 `slots.polygon` rows. The editor receives them over Realtime and you can still drag
+any corner. If nothing comes back within 8 s, the page says so: use **Auto-Place 2×5 Grid** or drag corners by hand.
+
+```
+11:02:14 [slots] AUTO-DETECT requested at 2026-12-07T05:32:13.901Z: analysing live-frames/epcet/slots.jpg
+11:02:14 [slots] AUTO-DETECT ok: saved 10 bay polygons to slots.polygon | A1(0.08,0.06) A2(0.08,0.24) ...
+11:05:40 [slots] AUTO-DETECT failed: Could not detect clear bay lines — use manual grid or drag corners (polygons unchanged)
+```
+
+- The backend must be running (`backend\run.py`); a request left over from before it started is deleted, never run.
+- With `SLOTS_SOURCE=0` or `1` the worker analyses its **own** webcam frame, so the bays match the camera that judges them.
+- What it looks for: a top-down view, row A on the left and row B on the right, each with 6 bright painted divider lines
+  (5 bays). Anything less clean returns `{"ok": false, "reason": "Could not detect clear bay lines — use manual grid or
+  drag corners"}` and changes nothing.
+- The request file is uploaded with the label `image/jpeg` because the `live-frames` bucket only accepts that type;
+  the backend reads it as JSON.
+
+**From the API (dry run, writes nothing):**
+
+```powershell
+curl.exe -X POST -F "file=@C:\path\to\lot.jpg" http://127.0.0.1:8000/api/v1/auto-detect-slots
+```
+
+Without `-F file=...` it uses the newest `live-frames/epcet/slots.jpg`. Add `?commit=true` to save a clean result to
+`slots.polygon`.
+
+## 6. Tests
 
 ```powershell
 .venv\Scripts\python -m pytest backend\tests -q

@@ -2,6 +2,7 @@
 
     GET  /health                       workers, loaded models, Supabase reachability
     POST /api/v1/test-frame/{role}     run one image file through the slots / entrance / exit pipeline
+    POST /api/v1/auto-detect-slots     find the 10 bay polygons from painted lines (OpenCV)
 
 Started by run.py together with the camera workers. Listens on 127.0.0.1 only: this API is
 for the operator's own machine and is never exposed to customers.
@@ -47,6 +48,33 @@ def health() -> dict:
         "workers": workers,
         "time_utc": rules.to_utc_iso(rules.utc_now()),
     }
+
+
+@app.post("/api/v1/auto-detect-slots")
+async def auto_detect_slots(file: UploadFile | None = File(None), commit: bool = False) -> dict:
+    """Detect A1-A5 / B1-B5 from an uploaded image, or from the newest live-frames/<facility>/slots.jpg.
+
+    Dry run by default. With ?commit=true a clean result is saved to slots.polygon (the admin
+    editor picks it up over Realtime). A failed detection never writes anything.
+    """
+    if file is not None:
+        frame, source = vision.decode_jpeg(await file.read()), f"upload {file.filename}"
+    else:
+        try:
+            data = get_store().download_live_frame("slots")
+        except Exception as err:  # nothing uploaded yet, or no backend/.env
+            raise HTTPException(404, f"no slots frame in live-frames: {err}") from err
+        frame, source = vision.decode_jpeg(data), "live-frames slots.jpg"
+    if frame is None:
+        raise HTTPException(400, "not a readable image (JPEG or PNG)")
+    result = vision.detect_slot_polygons(frame)
+    committed = False
+    if commit and result["ok"]:
+        get_store().set_slot_polygons(result["polygons"])
+        committed = True
+    vision.log("slots", f"AUTO-DETECT via API ({source}): {'ok' if result['ok'] else 'failed'}"
+                        f"{', saved' if committed else ''}")
+    return {**result, "committed": committed, "source": source}
 
 
 @app.post("/api/v1/test-frame/{role}")
