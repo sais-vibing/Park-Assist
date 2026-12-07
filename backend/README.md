@@ -6,11 +6,12 @@ FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the ba
 |---|---|
 | `rules.py` | Pure business rules: UTC/IST time, exact `duration_seconds`, Indian plate normalization + quality gate, `SlotDebouncer` (3 occupied / 5 empty frames), `PlateVoter` (3 agreeing reads, 15 s cooldown), entry/exit routing. |
 | `db.py` | Supabase client + session state machine: `process_entry`, `process_exit`, review items with plate crops, slot status, camera heartbeats. |
-| `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (YOLO + `cv2.pointPolygonTest`), `detect_slot_polygons` (OpenCV painted-line bay finder), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
+| `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (COCO YOLO for angled cameras + YOLO-OBB for straight-down cameras, occupancy by footprint overlap), `detect_slot_polygons` (OpenCV painted-line bay finder), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
 | `main.py` | FastAPI: `GET /health`, `POST /api/v1/test-frame/{role}`, `POST /api/v1/auto-detect-slots`. |
 | `run.py` | One launcher: 3 worker threads + the API on `http://127.0.0.1:8000`. |
 | `tests/test_rules.py` | Tests for the rules and the entry/exit routing (fake Supabase, no models needed). |
 | `tests/test_vision.py` | Auto-detect tests: synthetic 2×5 lots, blank/noise/partial fallbacks, the trigger handler, the endpoint. |
+| `tests/test_slot_detector.py` | Occupancy logic (no models) plus real-image checks on `data\test_slots\` (skipped when the images or weights are absent). |
 
 ## 1. Setup (once)
 
@@ -35,6 +36,8 @@ Create `backend\.env` from `backend\.env.example` and fill in `SUPABASE_URL` and
 goes to a browser.
 
 YOLO weights are read from `models\yolo26n.pt` (git-ignored). If it is missing, `yolov8n.pt` is downloaded into `models\`.
+The slot camera also uses `models\yolo26n-obb.pt` (YOLO26n-OBB, DOTAv1 aerial vehicles, about 6 MB), downloaded from
+Ultralytics into `models\` on first start. Without it the slots worker logs a warning and uses the COCO model only.
 PaddleOCR downloads its small PP-OCRv5 mobile models into `%USERPROFILE%\.paddlex` on first use.
 
 ## 2. Run
@@ -57,7 +60,7 @@ The terminal shows every phone frame as it is read:
 10:59:50 [entrance] frame 720x1280 192 KB | OCR 'AP04 AK 3850' 0.98 -> AP04AK3850 (valid) | vote 3/3
 10:59:50 [entrance] EVENT open_session | plate AP04AK3850 | event 74efc853
 10:59:51 [entrance] frame 720x1280 198 KB | OCR 'AP04 AK 3850' 0.97 -> AP04AK3850 (valid) | vote cooldown
-11:00:37 [slots] frame 720x1280 261 KB | 1 vehicles | in bays: A1 | saved: A1->occupied
+11:00:37 [slots] frame 720x1280 261 KB | 1 vehicles (obb 0.83 A1) | in bays: A1 | CPU coco 31 ms + obb 15 ms @320 = 46 ms | saved: A1->occupied
 ```
 
 `waiting for phone ...` means that role's heartbeat is off or older than 10 s: on the phone, pick the matching
@@ -146,4 +149,12 @@ Without `-F file=...` it uses the newest `live-frames/epcet/slots.jpg`. Add `?co
 - **Exit:** no active session → review (`unmatched_exit`); otherwise the session is closed with `exit_at` and `duration_seconds`.
 - **Idempotent:** every event has a deterministic `event_uuid`; retrying it never creates a second row.
 - **Slots:** a bay turns `occupied` after 3 occupied frames in a row, `available` after 5 empty frames in a row; `updated_at` is set by the database clock.
+- **Slot cameras, any angle:** every frame goes through both COCO `yolo26n.pt` (cars seen from the side, e.g. angled CCTV)
+  and `yolo26n-obb.pt` (`small`/`large vehicle` seen from straight above, where COCO finds nothing). The OBB input size
+  is chosen from the bay polygons so a bay is about 80 px for the model. Duplicates are merged (the more confident one is
+  kept; a COCO box spanning two overhead cars is dropped).
+- **Which bay:** a vehicle's footprint must overlap the bay. For overhead boxes the footprint is the rotated box itself; for an
+  angled COCO box it is the 25-80 % height band, because the roof leans over the bay behind and the side panel over the bay in
+  front. The best bay needs at least 25 % of the footprint; a second bay is also marked only when the car really stands 40 %
+  in it.
 - **Gate:** a plate needs 3 agreeing reads; the same plate (and reads 1-2 characters away from it) is then ignored for 15 s; reads that never agree go to review. A failed Supabase write is retried with the same `event_uuid`.

@@ -92,10 +92,13 @@ async def test_frame(role: str, file: UploadFile = File(...), commit: bool = Fal
         raise HTTPException(400, "not a readable image (JPEG or PNG)")
 
     if role == "slots":
-        boxes = vision.detect_vehicles(frame)
         detector = vision.SlotDetector(get_store().slot_polygons())
-        return {"role": role, "vehicles": [[round(v, 1) for v in b] for b in boxes],
-                "occupied": detector.raw_occupancy(frame, boxes),
+        occupied = detector.raw_occupancy(frame)
+        vehicles = [{"model": v["model"], "label": v["label"], "conf": round(v["conf"], 3),
+                     "box": [round(c, 1) for c in v["box"]], "bays": v.get("bays", {})}
+                    for v in detector.last_vehicles]
+        return {"role": role, "vehicles": vehicles, "occupied": occupied,
+                "cpu_ms": {k: round(v, 1) for k, v in detector.last_timings.items()},
                 "note": "single frame: the live worker needs 3 occupied / 5 empty frames in a row"}
 
     found = vision.PlateReader().read(frame)

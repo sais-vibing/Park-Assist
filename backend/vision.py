@@ -238,47 +238,265 @@ def _warm_up(predict) -> None:
 
 
 def detect_vehicles(frame, conf: float = 0.25) -> list[list[float]]:
-    """Pixel boxes [x1, y1, x2, y2] of every car / motorcycle / bus / truck."""
+    """Pixel boxes [x1, y1, x2, y2] of every car / motorcycle / bus / truck (COCO model)."""
+    return [v["box"] for v in detect_coco_vehicles(frame, conf)]
+
+
+def detect_coco_vehicles(frame, conf: float = 0.25) -> list[dict]:
+    """COCO yolo26n: good for angled CCTV / gate cameras (side and front views of cars)."""
     model = load_yolo()
     with _yolo_lock:
         result = model.predict(frame, classes=VEHICLE_CLASSES, conf=conf, imgsz=640, device="cpu", verbose=False)[0]
-    return result.boxes.xyxy.cpu().numpy().tolist()
+    out = []
+    for (x1, y1, x2, y2), score, cls in zip(result.boxes.xyxy.cpu().numpy().tolist(),
+                                            result.boxes.conf.cpu().numpy().tolist(),
+                                            result.boxes.cls.cpu().numpy().tolist()):
+        out.append({"model": "coco", "label": model.names[int(cls)], "conf": float(score),
+                    "box": [x1, y1, x2, y2], "corners": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]})
+    return out
+
+
+# ============================================================ overhead (OBB) ====
+OBB_WEIGHTS = "yolo26n-obb.pt"  # Ultralytics YOLO26n-OBB, trained on DOTAv1 aerial images
+OBB_VEHICLES = ("small vehicle", "large vehicle")
+OBB_IMGSZ = 320  # warm-up / fallback size; the real size comes from overhead_imgsz()
+OBB_BAY_PX = 80  # DOTA vehicles are small: scale the frame so one bay is about this long for the model
+_obb = None
+_obb_lock = threading.Lock()
+
+
+def load_obb():
+    """models/yolo26n-obb.pt (downloaded into models/ on first use, git-ignored like every weight).
+
+    Why a second model: COCO is trained on street-level photos and misses cars seen from straight
+    above (a 90-degree slot camera returned no vehicles at all); DOTA is trained on aerial views.
+    """
+    global _obb
+    if _obb is not None:
+        return _obb
+    with _obb_lock:
+        if _obb is None:
+            from ultralytics import YOLO
+
+            MODELS.mkdir(exist_ok=True)
+            model = YOLO(str(MODELS / OBB_WEIGHTS))
+            if model.task != "obb":
+                raise RuntimeError(f"{OBB_WEIGHTS} is not an oriented-box model")
+            _warm_up(lambda img: model.predict(img, imgsz=OBB_IMGSZ, device="cpu", verbose=False))
+            _obb = model
+            MODEL_INFO["overhead"] = f"{OBB_WEIGHTS} (DOTAv1)"
+        return _obb
+
+
+def overhead_imgsz(polygons: dict[str, list], width: int, height: int) -> int:
+    """Model input size that shows one bay about OBB_BAY_PX long.
+
+    Why: DOTA aerial cars are only ~20-90 px. A close overhead camera makes a car ~350 px wide, and at
+    640-1280 px input the model saw the cars as nothing (and the paint as 'harbor'). Measured on the
+    test lot: 192-384 px input found all 3 cars at 0.65-0.85, 448+ found none. The bay size from the
+    operator's polygons tells us how big a car is in this camera, so the size follows the camera.
+    """
+    import math
+
+    sides = []
+    for poly in polygons.values():
+        pts = [(x * width, y * height) for x, y in poly]
+        sides.append(max(math.dist(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))))
+    if not sides:
+        return OBB_IMGSZ
+    bay = sorted(sides)[len(sides) // 2]
+    size = max(width, height) * OBB_BAY_PX / max(bay, 1.0)
+    return int(min(1024, max(192, round(size / 32) * 32)))
+
+
+def detect_overhead_vehicles(frame, conf: float = 0.25, imgsz: int = OBB_IMGSZ) -> list[dict]:
+    """DOTA 'small vehicle' / 'large vehicle' as rotated boxes: the car's real footprint from above."""
+    model = load_obb()
+    wanted = [i for i, name in model.names.items() if name in OBB_VEHICLES]
+    with _obb_lock:
+        result = model.predict(frame, classes=wanted, conf=conf, imgsz=imgsz, device="cpu", verbose=False)[0]
+    obb = result.obb
+    if obb is None or len(obb) == 0:
+        return []
+    out = []
+    for corners, score, cls in zip(obb.xyxyxyxy.cpu().numpy().tolist(), obb.conf.cpu().numpy().tolist(),
+                                   obb.cls.cpu().numpy().tolist()):
+        xs, ys = [p[0] for p in corners], [p[1] for p in corners]
+        out.append({"model": "obb", "label": model.names[int(cls)], "conf": float(score),
+                    "box": [min(xs), min(ys), max(xs), max(ys)], "corners": corners})
+    return out
+
+
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _inside(point, box) -> bool:
+    return box[0] <= point[0] <= box[2] and box[1] <= point[1] <= box[3]
+
+
+def merge_vehicles(coco: list[dict], overhead: list[dict]) -> list[dict]:
+    """One entry per real vehicle from both models.
+
+    A COCO box and an overhead box are the same car when they overlap (IoU >= 0.3) or the overhead
+    box's centre lies inside the COCO box; the more confident one is kept. A COCO box that contains
+    the centres of TWO OR MORE overhead cars is a merged blob (seen on straight-down views) and is dropped.
+    """
+    centres = [((v["box"][0] + v["box"][2]) / 2, (v["box"][1] + v["box"][3]) / 2) for v in overhead]
+    kept = list(overhead)
+    for car in coco:
+        inside = [i for i, c in enumerate(centres) if _inside(c, car["box"])]
+        if len(inside) >= 2:
+            continue
+        twins = [i for i, o in enumerate(overhead) if i in inside or _iou(car["box"], o["box"]) >= 0.3]
+        if not twins:
+            kept.append(car)
+            continue
+        best = max(twins, key=lambda i: overhead[i]["conf"])
+        if car["conf"] > overhead[best]["conf"] and overhead[best] in kept:
+            kept[kept.index(overhead[best])] = car
+    return kept
+
+
+_obb_unavailable = False  # set once if the overhead weights cannot be loaded (e.g. offline first start)
+
+
+def overhead_available() -> bool:
+    """Load the overhead model once; on failure carry on with COCO only (logged, shown on /health)."""
+    global _obb_unavailable
+    if _obb is not None:
+        return True
+    if _obb_unavailable:
+        return False
+    try:
+        load_obb()
+        return True
+    except Exception as err:  # noqa: BLE001 - COCO alone still works for angled cameras
+        _obb_unavailable = True
+        MODEL_INFO["overhead"] = f"unavailable: {err}"
+        log("slots", f"overhead model {OBB_WEIGHTS} unavailable, using COCO only: {err}")
+        return False
+
+
+def detect_slot_vehicles(frame, polygons: dict[str, list] | None = None) -> tuple[list[dict], dict[str, float]]:
+    """Both models on one frame. Returns (vehicles, CPU time in ms per model)."""
+    height, width = frame.shape[:2]
+    timings = {}
+    started = time.perf_counter()
+    coco = detect_coco_vehicles(frame)
+    timings["coco_ms"] = (time.perf_counter() - started) * 1000
+    overhead = []
+    if overhead_available():
+        imgsz = overhead_imgsz(polygons or {}, width, height)
+        started = time.perf_counter()
+        overhead = detect_overhead_vehicles(frame, imgsz=imgsz)
+        timings["obb_ms"] = (time.perf_counter() - started) * 1000
+        timings["obb_imgsz"] = imgsz
+    return merge_vehicles(coco, overhead), timings
 
 
 # ================================================================= slots ====
-def vehicle_point(box) -> tuple[float, float]:
-    """The point of a vehicle that should sit inside its bay: centre, a bit below the middle.
+def footprint(vehicle: dict) -> list[list[float]]:
+    """The part of a vehicle that actually stands in its bay, as a convex polygon in pixels.
 
-    Why below: on an angled camera a car's roof leans over the next bay, its wheels do not.
+    Overhead (OBB) box: the rotated box IS the footprint. COCO box from an angled camera: the middle
+    band, 25 %-80 % of the box height. Why: from a raised camera the roof and windscreen (top of the
+    box) lie over the bay BEHIND the car, and the near side panel (bottom of the box) over the bay IN
+    FRONT; the ground under the car shows up in between. Measured on the angled test image with
+    hand-placed bays: full box -> up to 11 % of the car counted in a neighbour bay, bottom 45 % -> 23 %,
+    this band -> at most 1 %, with 93-99 % in the right bay.
     """
-    x1, y1, x2, y2 = box
-    return (x1 + x2) / 2, y1 + (y2 - y1) * 0.6
+    if vehicle["model"] == "obb":
+        return vehicle["corners"]
+    x1, y1, x2, y2 = vehicle["box"]
+    top, bottom = y1 + FOOT_TOP * (y2 - y1), y1 + FOOT_BOTTOM * (y2 - y1)
+    return [[x1, top], [x2, top], [x2, bottom], [x1, bottom]]
+
+
+FOOT_TOP, FOOT_BOTTOM = 0.25, 0.80  # the ground band of an angled-camera COCO box (see footprint)
+
+
+def bay_overlaps(vehicle: dict, polygons: dict[str, list], width: int, height: int) -> dict[str, float]:
+    """Fraction of the vehicle's footprint that falls inside each bay (0..1)."""
+    import cv2
+    import numpy as np
+
+    foot = np.array(footprint(vehicle), np.float32)
+    foot_area = float(cv2.contourArea(foot))
+    if foot_area <= 0:
+        return {}
+    out = {}
+    for slot_id, poly in polygons.items():
+        bay = np.array([[x * width, y * height] for x, y in poly], np.float32)
+        area, _ = cv2.intersectConvexConvex(foot, bay)
+        if area > 0:
+            out[slot_id] = float(area) / foot_area
+    return out
+
+
+MIN_BAY_SHARE = 0.25  # a vehicle claims its best bay only with at least this share of its footprint
+STRADDLE_SHARE = 0.4  # ...and a second bay too when it really stands half in it (bad parking)
+
+
+def assign_bays(vehicles: list[dict], polygons: dict[str, list], width: int, height: int) -> dict[str, bool]:
+    """Bay -> occupied, by footprint overlap (not a single point), one car normally = one bay."""
+    seen = {slot_id: False for slot_id in polygons}
+    for vehicle in vehicles:
+        shares = bay_overlaps(vehicle, polygons, width, height)
+        vehicle["bays"] = {k: round(v, 2) for k, v in sorted(shares.items(), key=lambda kv: -kv[1]) if v >= 0.05}
+        if not shares:
+            continue
+        best = max(shares, key=shares.get)
+        if shares[best] >= MIN_BAY_SHARE:
+            seen[best] = True
+        for slot_id, share in shares.items():
+            if share >= STRADDLE_SHARE:
+                seen[slot_id] = True
+    return seen
+
+
+def describe_vehicles(vehicles: list[dict]) -> str:
+    """'obb 0.83 A2, coco 0.91 B3' for the terminal."""
+    return ", ".join(f"{v['model']} {v['conf']:.2f} {next(iter(v.get('bays') or {}), '-')}" for v in vehicles) or "-"
+
+
+def describe_timings(timings: dict) -> str:
+    """'CPU coco 41 ms + obb 17 ms @320 = 58 ms'."""
+    parts = [f"coco {timings.get('coco_ms', 0):.0f} ms"]
+    if "obb_ms" in timings:
+        parts.append(f"obb {timings['obb_ms']:.0f} ms @{timings.get('obb_imgsz')}")
+    total = timings.get("coco_ms", 0) + timings.get("obb_ms", 0)
+    return f"CPU {' + '.join(parts)} = {total:.0f} ms"
 
 
 class SlotDetector:
-    """Per frame: which bay polygons contain a vehicle, smoothed by rules.SlotDebouncer."""
+    """Per frame: which bay polygons hold a vehicle, smoothed by rules.SlotDebouncer.
+
+    Vehicles come from BOTH models (COCO for angled cameras, DOTA-OBB for straight-down ones),
+    and a bay counts as taken when a vehicle's footprint overlaps it (see assign_bays).
+    """
 
     def __init__(self, polygons: dict[str, list]):
         self.polygons = polygons
         self.debouncer = rules.SlotDebouncer()
+        self.last_vehicles: list[dict] = []
+        self.last_timings: dict[str, float] = {}
 
     def set_polygons(self, polygons: dict[str, list]) -> None:
         if polygons != self.polygons:
             self.polygons = polygons
             self.debouncer.reset()  # new layout: old evidence is meaningless
 
-    def raw_occupancy(self, frame, boxes=None) -> dict[str, bool]:
-        import cv2
-        import numpy as np
-
-        boxes = detect_vehicles(frame) if boxes is None else boxes
+    def raw_occupancy(self, frame, vehicles: list[dict] | None = None) -> dict[str, bool]:
+        if vehicles is None:
+            vehicles, self.last_timings = detect_slot_vehicles(frame, self.polygons)
+        self.last_vehicles = vehicles
         height, width = frame.shape[:2]
-        points = [vehicle_point(b) for b in boxes]
-        seen = {}
-        for slot_id, poly in self.polygons.items():
-            contour = np.array([[x * width, y * height] for x, y in poly], np.float32)
-            seen[slot_id] = any(cv2.pointPolygonTest(contour, p, False) >= 0 for p in points)
-        return seen
+        return assign_bays(vehicles, self.polygons, width, height)
 
     def update(self, frame) -> dict[str, str]:
         return self.debouncer.update(self.raw_occupancy(frame))
@@ -322,7 +540,9 @@ def _line_segments(frame_bgr):
     # A painted line is both bright and edged, so keep edge pixels on (or next to) bright paint.
     lines_img = cv2.bitwise_and(cv2.dilate(edges, np.ones((5, 5), np.uint8)), mask)
     min_len = int(0.06 * min(h, w))
-    found = cv2.HoughLinesP(lines_img, 1, np.pi / 180, threshold=40, minLineLength=min_len, maxLineGap=int(0.02 * max(h, w)))
+    # Small gap allowance: a divider must not be bridged across the asphalt to white kerb stripes.
+    found = cv2.HoughLinesP(lines_img, 1, np.pi / 180, threshold=40, minLineLength=min_len,
+                            maxLineGap=max(4, int(0.006 * max(h, w))))
     horizontal, vertical = [], []
     for x1, y1, x2, y2 in (found.reshape(-1, 4).tolist() if found is not None else []):
         angle = abs(np.degrees(np.arctan2(y2 - y1, x2 - x1))) % 180
@@ -350,13 +570,12 @@ def _column_levels(segments, height: int):
 
     Each line is (slope, intercept) of y = slope * x + intercept, so a slightly tilted camera works.
     """
+    import itertools
+
     import numpy as np
 
-    xs = [x for s in segments for x in (s[0], s[2])]
-    x_left, x_right = float(np.percentile(xs, 5)), float(np.percentile(xs, 95))
-    col_width = x_right - x_left
-    mid = (x_left + x_right) / 2
-    tol = 0.025 * height
+    mid = float(np.median([(s[0] + s[2]) / 2 for s in segments]))
+    tol = 0.012 * height  # the two edges of one painted line; small, so a car outline next to it stays apart
 
     def y_at_mid(s):
         x1, y1, x2, y2 = s
@@ -364,39 +583,79 @@ def _column_levels(segments, height: int):
 
     clusters: list[list] = []
     for s in sorted(segments, key=y_at_mid):
-        if clusters and abs(y_at_mid(s) - np.mean([y_at_mid(c) for c in clusters[-1]])) <= tol:
+        if clusters and abs(y_at_mid(s) - y_at_mid(clusters[-1][0])) <= tol:  # vs the seed: no chaining
             clusters[-1].append(s)
         else:
             clusters.append([s])
-    # A real divider spans most of the bay width (the two edges of one painted line also merge here).
-    strong = [c for c in clusters if sum(c2[2] - c2[0] for c2 in c) >= 0.5 * col_width]
-    if len(strong) < BAYS_PER_ROW + 1:
+
+    def coverage(c, lo: float, hi: float) -> float:
+        """Painted length inside [lo, hi]: worn paint breaks one divider into several segments."""
+        covered, end = 0.0, lo
+        for x1, _, x2, _ in sorted(c):
+            x1, x2 = max(x1, end), min(x2, hi)
+            if x2 > x1:
+                covered, end = covered + x2 - x1, x2
+        return covered
+
+    # Column edges from whole dividers (each cluster's full extent), not single segments: worn paint
+    # makes segments short, while trees and kerb stripes beside a row add short segments further out.
+    extents = [(min(s[0] for s in c), max(s[2] for s in c)) for c in clusters]
+    solid = [e for c, e in zip(clusters, extents) if e[1] > e[0] and coverage(c, *e) >= 0.6 * (e[1] - e[0])]
+    if len(solid) < BAYS_PER_ROW + 1:
         return None
-    lines = []
+    long_span = float(np.percentile([e[1] - e[0] for e in solid], 75))
+    full = [e for e in solid if e[1] - e[0] >= 0.7 * long_span]
+    x_left = float(np.median([e[0] for e in full]))
+    x_right = float(np.median([e[1] for e in full]))
+    col_width = x_right - x_left
+    if col_width <= 0:
+        return None
+    # A divider runs from one row edge to the other; a car outline stops short of at least one end.
+    reach = 0.1 * col_width
+    strong = [c for c, (start, end) in zip(clusters, extents)
+              if coverage(c, x_left, x_right) >= 0.6 * col_width
+              and start <= x_left + reach and end >= x_right - reach]
+    if not BAYS_PER_ROW + 1 <= len(strong) <= 14:
+        return None
+    lines, starts, ends = [], [], []
     for c in strong:
         px = np.array([x for s in c for x in (s[0], s[2])], float)
         py = np.array([y for s in c for y in (s[1], s[3])], float)
         slope, intercept = np.polyfit(px, py, 1) if np.ptp(px) > 1 else (0.0, float(py.mean()))
         lines.append((float(slope), float(intercept)))
-    lines.sort(key=lambda ln: ln[0] * mid + ln[1])
-    ys = [ln[0] * mid + ln[1] for ln in lines]
-    # More than 6 candidate lines (e.g. a kerb): keep the 6 consecutive ones with the most even spacing.
-    best, best_cv = None, None
-    for start in range(len(lines) - BAYS_PER_ROW):
-        gaps = np.diff(ys[start:start + BAYS_PER_ROW + 1])
-        cv = float(gaps.std() / gaps.mean()) if gaps.mean() > 0 else 9.0
-        if best_cv is None or cv < best_cv:
-            best, best_cv = start, cv
-    gaps = np.diff(ys[best:best + BAYS_PER_ROW + 1])
-    if best_cv > 0.25 or gaps.min() < 0.04 * height:  # uneven or tiny "bays" are not a real layout
+        starts.append(min(s[0] for s in c))
+        ends.append(max(s[2] for s in c))
+    order = sorted(range(len(lines)), key=lambda i: lines[i][0] * mid + lines[i][1])
+    ys = [lines[i][0] * mid + lines[i][1] for i in order]
+    # Pick the 6 lines that form the widest, most evenly spaced ladder (extra lines: a kerb, a car roof).
+    best_key, best = None, None
+    for combo in itertools.combinations(range(len(order)), BAYS_PER_ROW + 1):
+        gaps = np.diff([ys[i] for i in combo])
+        if gaps.min() < 0.04 * height:  # tiny "bays" are not a real layout
+            continue
+        cv = float(gaps.std() / gaps.mean())
+        if cv > 0.2:  # uneven spacing is not a row of identical bays
+            continue
+        key = (round((ys[combo[-1]] - ys[combo[0]]) / (0.02 * height)), -cv)
+        if best_key is None or key > best_key:
+            best_key, best = key, [order[i] for i in combo]
+    if best is None:
         return None
-    return lines[best:best + BAYS_PER_ROW + 1], x_left, x_right
+    # A painted row is a rectangle: its dividers start and end at the same x. On an angled camera the
+    # dividers shift sideways row by row, and an axis-aligned answer would be wrong, so refuse it.
+    if np.ptp([starts[i] for i in best]) > 0.15 * col_width or np.ptp([ends[i] for i in best]) > 0.15 * col_width:
+        return None
+    return [lines[i] for i in best], x_left, x_right
 
 
-def _snap_x(x: float, vertical, tol: float) -> float:
-    """Move a column edge onto a painted vertical row boundary when one is close by."""
-    xs = [(s[0] + s[2]) / 2 for s in vertical if abs((s[0] + s[2]) / 2 - x) <= tol]
-    return float(sum(xs) / len(xs)) if xs else x
+def _snap_x(x: float, vertical, tol: float, min_len: float) -> float:
+    """Move a column edge onto a long painted vertical row boundary when one is right there.
+
+    Only long, nearby segments count: trees and kerb stripes beside a row give many short ones.
+    """
+    xs = [(s[0] + s[2]) / 2 for s in vertical
+          if abs(s[3] - s[1]) >= min_len and abs((s[0] + s[2]) / 2 - x) <= tol]
+    return float(sorted(xs)[len(xs) // 2]) if len(xs) >= 2 else x
 
 
 def _is_convex(poly) -> bool:
@@ -429,7 +688,8 @@ def detect_slot_polygons(frame_bgr) -> dict:
         if found is None:
             return _fail()
         lines, x_left, x_right = found
-        x_left, x_right = _snap_x(x_left, vertical, 0.03 * w), _snap_x(x_right, vertical, 0.03 * w)
+        x_left = _snap_x(x_left, vertical, 0.01 * w, 0.1 * h)
+        x_right = _snap_x(x_right, vertical, 0.01 * w, 0.1 * h)
         if x_right - x_left < 0.1 * w:
             return _fail()
         edges_x.append((x_left, x_right))
@@ -682,8 +942,9 @@ def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
     source = None
     try:
         source = FrameSource("slots", spec, store)
-        log("slots", f"loading YOLO ... (source: {spec}, {source.path})")
+        log("slots", f"loading YOLO + overhead YOLO-OBB ... (source: {spec}, {source.path})")
         load_yolo()
+        overhead_available()  # loads and warms up yolo26n-obb.pt; COCO-only if it cannot
         detector = SlotDetector(store.slot_polygons())
     except Exception as err:  # noqa: BLE001 - report on /health instead of dying silently
         _status("slots", state="error", error=str(err))
@@ -695,7 +956,8 @@ def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
     detect_state: dict = {}
     _drop_stale_detect_request(store)
     _status("slots", state="running")
-    log("slots", f"ready: {len(detector.polygons)} bay polygons, {MODEL_INFO.get('detector')}")
+    log("slots", f"ready: {len(detector.polygons)} bay polygons, {MODEL_INFO.get('detector')} + "
+                 f"{MODEL_INFO.get('overhead')}")
     while not stop.is_set():
         started = time.time()
         try:
@@ -735,8 +997,8 @@ def _slots_step(store, source: FrameSource, detector: SlotDetector, written: dic
             written.clear()
         return
     clock["frame"] = now
-    boxes = detect_vehicles(frame)
-    seen = detector.raw_occupancy(frame, boxes)
+    seen = detector.raw_occupancy(frame)
+    vehicles, timings = detector.last_vehicles, detector.last_timings
     committed = detector.debouncer.update(seen)
     STATUS["slots"]["frames"] += 1
     _status("slots", last_frame_at=rules.to_utc_iso(rules.utc_now()), bays=committed)
@@ -751,8 +1013,8 @@ def _slots_step(store, source: FrameSource, detector: SlotDetector, written: dic
             changed.append(f"{slot_id}->{state}")
     if source.is_mobile or changed:  # a phone sends ~1 frame/s; a webcam logs only changes
         inside = " ".join(sorted(b for b, yes in seen.items() if yes)) or "none"
-        log("slots", f"{_frame_label(frame, source)} | {len(boxes)} vehicles | in bays: {inside}"
-                     f" | saved: {' '.join(changed) or 'no change'}")
+        log("slots", f"{_frame_label(frame, source)} | {len(vehicles)} vehicles ({describe_vehicles(vehicles)})"
+                     f" | in bays: {inside} | {describe_timings(timings)} | saved: {' '.join(changed) or 'no change'}")
     _status("slots", error=None)
 
 
