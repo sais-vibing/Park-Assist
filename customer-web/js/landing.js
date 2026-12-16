@@ -31,8 +31,9 @@ function splitWords(el) {
   });
 }
 function splitChars(el) {
-  el.setAttribute('aria-label', el.textContent.trim());
-  el.innerHTML = el.textContent.trim().split(/\s+/).map((w) =>
+  // A hidden plain-text copy keeps the heading readable to assistive tech; the letters are decoration.
+  const text = el.textContent.trim();
+  el.innerHTML = `<span class="sr">${text}</span>` + text.split(/\s+/).map((w) =>
     `<span class="wd" aria-hidden="true">${[...w].map((c) => `<span class="ch">${c}</span>`).join('')}</span>`).join(' ');
 }
 $$('.split-words').forEach(splitWords);
