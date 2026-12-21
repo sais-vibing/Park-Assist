@@ -205,9 +205,27 @@ async function openCam() {
   $('sStatus').textContent = 'Camera open';
   listDevices();
 }
+// What you see is what is uploaded: the stage is always 16:9, the <video> fills it with a centered cover crop,
+// and every uploaded frame is cut with the SAME centered 16:9 crop. Polygon fractions (0..1) therefore refer to
+// exactly the visible box, whether the phone streams landscape 1280×720 or portrait 720×1280.
+const CROP_RATIO = 16 / 9;
+function crop16x9(w, h) {
+  if (w / h > CROP_RATIO) { const sw = h * CROP_RATIO; return { sx: (w - sw) / 2, sy: 0, sw, sh: h }; }
+  const sh = w / CROP_RATIO;
+  return { sx: 0, sy: (h - sh) / 2, sw: w, sh };
+}
+// Draw the cropped frame onto a canvas, capping the long side at maxSide px.
+function drawCropped(target, maxSide) {
+  const c = crop16x9(video.videoWidth, video.videoHeight);
+  const scale = Math.min(1, maxSide / Math.max(c.sw, c.sh));
+  target.width = Math.round(c.sw * scale);
+  target.height = Math.round(c.sh * scale);
+  target.getContext('2d').drawImage(video, c.sx, c.sy, c.sw, c.sh, 0, 0, target.width, target.height);
+}
 video.addEventListener('loadedmetadata', () => {
-  $('sRes').textContent = `${video.videoWidth} × ${video.videoHeight}`;
-  $('stage').style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  const c = crop16x9(video.videoWidth, video.videoHeight);
+  const native = `${video.videoWidth} × ${video.videoHeight}`;
+  $('sRes').textContent = Math.round(c.sw) === video.videoWidth && Math.round(c.sh) === video.videoHeight ? native : `${native} → 16:9 crop ${Math.round(c.sw)} × ${Math.round(c.sh)}`;
   renderPoly();
 });
 function closeTracks() { cam.stream?.getTracks().forEach((t) => t.stop()); cam.stream = null; }
@@ -234,10 +252,8 @@ async function sendFrame() {
   try {
     // Cap the LONG side at 1280 px (not the width at 960): a landscape 1280x720 frame keeps full
     // resolution, so a number plate stays large and sharp enough for OCR. ~300-400 KB per frame.
-    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    // The frame is the same centered 16:9 crop the operator sees, so polygons line up with it.
+    drawCropped(canvas, 1280);
     const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.8));
     if (!S.preview) {
       const { error } = await S.db.storage.from('live-frames').upload(`${FAC}/${cam.role}.jpg`, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
@@ -297,7 +313,24 @@ function loadSavedPoly() {
   S.poly = Object.fromEntries(S.slots.map((s) => [s.id, Array.isArray(s.polygon) && s.polygon.length === 4 ? s.polygon.map((pt) => [...pt]) : grid[s.id]]));
 }
 const VW = 1600;
-const vh = () => { const r = video.videoWidth ? video.videoHeight / video.videoWidth : 9 / 16; return Math.round(VW * r); };
+const vh = () => Math.round(VW / CROP_RATIO); // the overlay always covers the visible 16:9 box
+// Corner handles keep a steady on-screen size (9 px radius on touch, 7 px with a mouse), whatever the stage width.
+// On a phone the ten bays are small, so a press near (not exactly on) a corner also grabs it: see nearestHandle.
+const coarsePointer = () => matchMedia('(pointer: coarse)').matches;
+function handleR() {
+  const px = $('polyLayer').getBoundingClientRect().width || VW;
+  return +((coarsePointer() ? 9 : 7) * (VW / px)).toFixed(1);
+}
+function nearestHandle(e) {
+  const reach = coarsePointer() ? 24 : 10; // screen px
+  let best = null, bestD = reach;
+  $('polyLayer').querySelectorAll('circle').forEach((c) => {
+    const r = c.getBoundingClientRect();
+    const d = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+    if (d < bestD) { bestD = d; best = c; }
+  });
+  return best;
+}
 function renderPoly() {
   const H = vh();
   const svg = $('polyLayer');
@@ -306,7 +339,7 @@ function renderPoly() {
   svg.innerHTML = Object.entries(S.poly).map(([id, pts]) => {
     const P = pts.map(([x, y]) => [x * VW, y * H]);
     const cx = P.reduce((a, p) => a + p[0], 0) / 4, cy = P.reduce((a, p) => a + p[1], 0) / 4;
-    return `<g data-id="${id}"><polygon points="${P.map((p) => p.join(',')).join(' ')}"/><text x="${cx}" y="${cy}">${id}</text>${P.map((p, k) => `<circle data-k="${k}" cx="${p[0]}" cy="${p[1]}" r="13"/>`).join('')}</g>`;
+    return `<g data-id="${id}"><polygon points="${P.map((p) => p.join(',')).join(' ')}"/><text x="${cx}" y="${cy}">${id}</text>${P.map((p, k) => `<circle data-k="${k}" cx="${p[0]}" cy="${p[1]}" r="${handleR()}"/>`).join('')}</g>`;
   }).join('');
 }
 function updatePolyEl(id) {
@@ -320,7 +353,7 @@ function updatePolyEl(id) {
 }
 let drag = null;
 $('polyLayer').addEventListener('pointerdown', (e) => {
-  const c = e.target.closest('circle');
+  const c = e.target.closest('circle') || nearestHandle(e);
   if (!c) return;
   drag = { id: c.parentNode.dataset.id, k: +c.dataset.k };
   c.setPointerCapture(e.pointerId);
@@ -394,10 +427,7 @@ function finishDetect(ok) {
 }
 
 function grabFrameJpeg() {
-  const scale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight)); // bucket limit is 2 MB
-  grabCanvas.width = Math.round(video.videoWidth * scale);
-  grabCanvas.height = Math.round(video.videoHeight * scale);
-  grabCanvas.getContext('2d').drawImage(video, 0, 0, grabCanvas.width, grabCanvas.height);
+  drawCropped(grabCanvas, 1600); // bucket limit is 2 MB; same 16:9 crop as the preview and the stream
   return new Promise((r) => grabCanvas.toBlob(r, 'image/jpeg', 0.9));
 }
 
@@ -555,6 +585,8 @@ function wire() {
   $('savePoly').addEventListener('click', savePoly);
   $('autoDetect').addEventListener('click', autoDetectSlots);
   addEventListener('pagehide', () => { stopStreaming(); closeTracks(); });
+  // Rotating a phone changes the stage size; redraw so corner handles keep their on-screen size.
+  addEventListener('resize', () => { if (S.view === 'camera' && !drag) renderPoly(); });
 
   const seg = (id, key, render) => $(id).addEventListener('click', (e) => {
     const b = e.target.closest('button[data-f]'); if (!b) return;

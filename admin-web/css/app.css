@@ -235,15 +235,18 @@ table.sessions td small { color: var(--muted); }
 .stage-card { padding: 10px; }
 .stage { position: relative; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: #111316;
   background-image: linear-gradient(rgba(242, 240, 233, .05) 1px, transparent 1px), linear-gradient(90deg, rgba(242, 240, 233, .05) 1px, transparent 1px); background-size: 40px 40px; }
-/* Why fill + inset 0: the polygon layer must cover exactly the frame the camera sends, or corners would drift. */
-.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; background: #000; }
+/* WYSIWYG: the stage is always 16:9 and the video fills it with a centered cover crop. dashboard.js uploads the
+   same centered 16:9 crop, and the polygon layer (inset 0) covers exactly this box, so corners never drift. */
+.stage { aspect-ratio: 16 / 9; width: 100%; }
+.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%; background: #000; }
 .stage-empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 6px; text-align: center; padding: 20px; }
 .stage-empty svg { width: 40px; height: 40px; color: var(--muted); }
 .stage-empty p { font-family: var(--display); font-weight: 800; font-size: 24px; text-transform: uppercase; }
 .poly-layer { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .poly-layer polygon { fill: rgba(245, 180, 0, .12); stroke: var(--amber); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .poly-layer text { fill: var(--amber); font-family: var(--display); font-weight: 900; font-size: 30px; text-anchor: middle; dominant-baseline: middle; }
-.poly-layer circle { fill: var(--amber); stroke: #15171b; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; }
+.poly-layer circle { fill: var(--amber); stroke: #15171b; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; touch-action: none; }
+.poly-layer { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .poly-layer circle:active { cursor: grabbing; }
 .rec { position: absolute; top: 12px; left: 12px; display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 99px; background: rgba(0, 0, 0, .65); font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
 .rec i { width: 8px; height: 8px; border-radius: 50%; background: var(--busy); animation: pulse 1s infinite; }
@@ -294,4 +297,72 @@ table.sessions td small { color: var(--muted); }
   table.sessions tr.active td { background: none; }
   .review-grid { grid-template-columns: 1fr; }
   .tab { min-width: 0; padding: 8px 12px; }
+}
+
+/* ===== Camera tab on phones =====
+   Portrait: compact header, a sticky 16:9 viewfinder that never grows behind the dock, and bottom clearance
+   (dock height + safe area) so every control can be scrolled clear of the floating dock. */
+@media (max-width: 768px) and (orientation: portrait) {
+  .tabbar { bottom: calc(10px + env(safe-area-inset-bottom)); }
+  main.app { padding-bottom: calc(108px + env(safe-area-inset-bottom)); }
+  .dash-page .topbar { position: static; padding: 8px 12px; gap: 8px; }
+  [data-panel="camera"] .v-head { margin-bottom: 10px; gap: 8px; }
+  [data-panel="camera"] .v-head .kicker { display: none; }
+  [data-panel="camera"] .v-title { font-size: 32px; }
+  [data-panel="camera"] .v-head > div:first-child { flex: 1 1 100%; }
+  .mode-seg { flex-wrap: nowrap; width: 100%; margin: 0; overflow-x: auto; scrollbar-width: none; }
+  .mode-seg button { flex: 1 0 auto; padding: 7px 10px; }
+  .cam-grid { gap: 10px; }
+  /* The viewfinder stays in sight while the controls below are scrolled. */
+  .stage-card { position: sticky; top: 6px; z-index: 5; padding: 6px; border-radius: 16px; box-shadow: 0 12px 24px -14px #000; }
+  .stage { border-radius: 11px; }
+  .cam-panel { padding: 14px; gap: 10px; }
+  .cam-panel .panel-title { font-size: 20px; margin-bottom: 0; }
+  #polyPanel .panel-sub { font-size: 12px; margin-bottom: 0; }
+  .cam-stats { grid-template-columns: 1fr 1fr; column-gap: 14px; font-size: 12px; }
+  .cam-stats div { padding: 6px 0; }
+  .cam-stats div:nth-child(n+3) { grid-column: 1 / -1; } /* status + frames side by side; long values full width */
+}
+
+/* Landscape phones: desktop-style split. Viewfinder left (capped to the screen height), controls right in their
+   own scroll area, and the dock moved into the slim top bar so it never covers the viewfinder or its corners. */
+@media (orientation: landscape) and (max-height: 560px) {
+  .dash-page .topbar { padding: 5px 12px; gap: 8px; min-height: 46px; }
+  .dash-page .topbar > .chip, .user-chip { display: none; }
+  .brand { font-size: 16px; }
+  .brand .p-badge { width: 24px; height: 24px; font-size: 15px; }
+  .fac-select .input { padding: 5px 10px; font-size: 13px; }
+  .top-btn { padding: 6px 12px; font-size: 12px; }
+  .demo-banner { padding: 3px 10px; font-size: 11px; }
+  .tabbar { top: 5px; bottom: auto; padding: 3px; gap: 2px; box-shadow: none; z-index: 35; }
+  .tab { grid-auto-flow: column; align-items: center; gap: 6px; padding: 5px 11px; font-size: 11px; min-width: 0; }
+  .tab svg { width: 16px; height: 16px; }
+  .tab-badge { top: -5px; right: -3px; }
+  main.app { width: calc(100% - 20px); padding: 10px 0 16px; }
+
+  [data-panel="camera"]:not([hidden]) { display: grid; grid-template-columns: minmax(0, 62fr) minmax(0, 38fr); column-gap: 12px; align-items: start; }
+  [data-panel="camera"] .cam-grid { display: contents; }
+  [data-panel="camera"] .stage-card {
+    grid-column: 1; grid-row: 1 / span 2; position: sticky; top: 56px; padding: 6px;
+    width: min(100%, calc((100svh - 76px) * 16 / 9)); justify-self: center;
+  }
+  [data-panel="camera"] .v-head { grid-column: 2; grid-row: 1; margin: 0 0 8px; gap: 6px; }
+  [data-panel="camera"] .v-head .kicker { display: none; }
+  [data-panel="camera"] .v-title { font-size: 26px; }
+  [data-panel="camera"] .mode-seg { width: 100%; flex-wrap: nowrap; }
+  [data-panel="camera"] .mode-seg button { flex: 1 1 auto; padding: 5px 8px; font-size: 11px; }
+  [data-panel="camera"] .cam-grid > div:last-child {
+    grid-column: 2; grid-row: 2; gap: 10px !important; max-height: calc(100svh - 150px); overflow-y: auto; overscroll-behavior: contain; padding-bottom: 6px;
+  }
+  .cam-panel { padding: 12px; gap: 8px; }
+  .cam-panel .panel-title { font-size: 18px; margin-bottom: 0; }
+  #polyPanel .panel-sub { font-size: 11.5px; margin-bottom: 0; }
+  .cam-panel .btn { padding: 9px 12px; font-size: 13px; }
+  .cam-stats { font-size: 12px; }
+  .cam-stats div { padding: 5px 0; }
+}
+/* Very narrow landscape screens: the dock shows icons only (labels stay readable to screen readers). */
+@media (orientation: landscape) and (max-height: 560px) and (max-width: 760px) {
+  .tab { font-size: 0; gap: 0; padding: 6px 10px; }
+  .tab-badge { font-size: 10px; }
 }
