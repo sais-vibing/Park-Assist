@@ -1,8 +1,7 @@
 // Park Assist Operations dashboard.
-// Views: Parking spaces (map + manual override), Camera (3 modes + polygon editor), Sessions, Review Queue.
+// Views: Dashboard (stats, slot grid + manual override, vehicle log), Camera (3 modes + polygon editor), Review Queue.
 // Every operator write goes through Supabase with the signed-in user's session (RLS: authenticated only).
 import { connect, previewAllowed, PREVIEW_KEY, isFresh } from './supa.js';
-import { carSVG } from './car.js';
 
 const FAC = 'epcet';
 const ROLES = { entrance: 'Entry', slots: 'Slots', exit: 'Exit' };
@@ -28,10 +27,12 @@ function fmtDur(sec) {
 }
 const ago = (iso) => { const s = Math.round((Date.now() - Date.parse(iso)) / 1000); return s < 60 ? `${s}s` : `${Math.round(s / 60)}m`; };
 let toastTimer;
-function toast(text) {
-  $('toast').textContent = text; $('toast').hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3200);
+function toast(text, err = false) {
+  const t = $('toast');
+  t.textContent = text; t.classList.toggle('err', err); t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
 }
+const sound = (name) => { try { window.Sound?.[name]?.(); } catch { /* sound is optional */ } };
 
 // ---------------- Data ----------------
 async function loadSlots() {
@@ -107,56 +108,49 @@ function seedPreview() {
 }
 
 // ---------------- Routing ----------------
+// Views: parking (dashboard: stats, slots, vehicle log), camera, review. "sessions" opens the dashboard at the log.
 const VIEWS = ['parking', 'camera', 'sessions', 'review'];
 function setView(v, push = true) {
   if (!VIEWS.includes(v)) v = 'parking';
   S.view = v;
-  document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('is-active', b.dataset.view === v));
-  document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== v; });
+  const panel = v === 'sessions' ? 'parking' : v;
+  document.querySelectorAll('.tabbar .tab').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== panel; });
   if (push && location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
   if (v === 'camera') renderPoly();
   if (v === 'review') renderReviews();
-  if (v === 'sessions') renderSessions();
+  if (panel === 'parking') renderSessions();
+  if (v === 'sessions') $('logCard').scrollIntoView({ block: 'start' });
+  else scrollTo({ top: 0 });
 }
 
-// ---------------- Parking map ----------------
-const mqMobile = matchMedia('(max-width: 820px)');
-let lotKey = '';
+// ---------------- Dashboard: slots grid, override menu, stats ----------------
+const LABEL = { available: 'free', occupied: 'occupied', unknown: 'unknown' };
+const istDay = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+function renderStats() {
+  const total = S.slots.length;
+  const free = S.slots.filter((s) => s.status === 'available').length;
+  const occ = S.slots.filter((s) => s.status === 'occupied').length;
+  const today = istDay(new Date());
+  $('sInside').textContent = S.sessions.filter((s) => s.status === 'active').length;
+  $('sFree').textContent = free;
+  $('sToday').textContent = S.sessions.filter((s) => s.entry_at && istDay(new Date(s.entry_at)) === today).length;
+  $('sOcc').textContent = total ? `${Math.round((occ / total) * 100)}%` : '–';
+}
+let slotKey = '';
 function renderParking() {
-  const counts = { available: 0, occupied: 0, unknown: 0 };
-  S.slots.forEach((s) => { counts[s.status] = (counts[s.status] || 0) + 1; });
-  $('cFilled').textContent = counts.occupied;
-  $('cEmpty').textContent = counts.available;
-  $('cUnknown').textContent = counts.unknown;
-
-  const orient = mqMobile.matches ? 'v' : 'h';
-  const key = orient + S.selected + S.slots.map((s) => s.id + s.status).join();
-  if (key === lotKey) return;
-  lotKey = key;
-
-  const card = document.querySelector('.lot-card');
-  card.className = `lot-card ${orient}`;
-  const row = (r) => S.slots.filter((s) => s.row_label === r).sort((a, b) => a.position - b.position).map((s) => {
-    const rot = orient === 'h' ? (r === 'A' ? 180 : 0) : (r === 'A' ? 90 : -90);
-    const [w, h] = orient === 'h' ? [100, 140] : [160, 100];
-    const seed = s.id.charCodeAt(0) * 3 + s.position * 5;
-    const inner = s.status === 'occupied' ? carSVG(w, h, rot, seed)
-      : `<span class="tag">${s.status === 'available' ? s.id : 'Unknown'}</span>`;
-    return `<button class="bay is-${s.status}${S.selected === s.id ? ' is-selected' : ''}" data-bay="${s.id}" aria-label="Bay ${s.id}: ${s.status}">${inner}<span class="bay-label">${s.id}</span></button>`;
-  }).join('');
-  const arrow = '<svg viewBox="0 0 56 28" aria-hidden="true"><path d="M4 14h44M36 4l12 10-12 10"/></svg>';
-  $('lot').className = `lot ${orient}`;
-  $('lot').innerHTML = `<div class="row-bays row-a">${row('A')}</div><div class="lane">${arrow}${arrow}${arrow}</div><div class="row-bays row-b">${row('B')}</div>`;
-  card.querySelectorAll('.edge').forEach((e) => e.remove());
-  card.insertAdjacentHTML('beforeend', '<span class="edge entry">Entry</span><span class="edge exit">Exit</span>');
-
-  $('bayChips').innerHTML = S.slots.map((s) => {
-    const c = s.status === 'available' ? 'var(--yellow)' : s.status === 'occupied' ? '#E6E6EA' : 'var(--slate)';
-    return `<button class="chip${S.selected === s.id ? ' is-selected' : ''}" data-bay="${s.id}"><i style="background:${c}"></i>${s.id}</button>`;
-  }).join('');
+  renderStats();
+  const key = S.selected + S.slots.map((s) => s.id + s.status).join();
+  if (key === slotKey) return;
+  slotKey = key;
+  const sorted = [...S.slots].sort((a, b) => a.row_label.localeCompare(b.row_label) || a.position - b.position);
+  $('aSlots').innerHTML = sorted.map((s) => `<button class="adm-slot ${LABEL[s.status] || 'unknown'}${S.selected === s.id ? ' sel' : ''}" data-bay="${s.id}" aria-label="Slot ${s.id}, ${s.status}">
+      <b>${s.id}</b><span>${s.status === 'available' ? 'free' : s.status}</span></button>`).join('');
   const sel = S.slots.find((s) => s.id === S.selected);
-  $('ovMsg').textContent = sel ? `Bay ${sel.id} is stored as ${sel.status}.` : 'Select a bay on the map or above.';
-  document.querySelectorAll('#ovSeg button').forEach((b) => { b.disabled = !sel; b.classList.toggle('is-on', !!sel && b.dataset.status === sel.status); });
+  $('slotMenu').classList.toggle('on', !!sel);
+  $('smCode').textContent = sel ? sel.id : '';
+  $('ovMsg').textContent = sel ? `Stored as ${sel.status}.` : 'Select a slot above.';
+  document.querySelectorAll('#ovSeg button').forEach((b) => { b.disabled = !sel || b.dataset.status === sel?.status; });
 }
 
 async function setSlotStatus(id, status) {
@@ -175,7 +169,7 @@ function renderHeartbeats() {
   $('hbPills').innerHTML = Object.entries(ROLES).map(([role, label]) => {
     const hb = S.hb[role];
     const live = isFresh(hb);
-    return `<span class="hb${live ? ' is-live' : ''}" title="${esc(hb?.source_type || 'no source')}"><i></i>${label} · ${live ? `live ${ago(hb.last_seen_at)}` : 'offline'}</span>`;
+    return `<span class="chip ${live ? 'chip-live' : 'chip-off'}" title="${esc(hb?.source_type || 'no source')}"><i class="dot"></i>${label} · ${live ? `live ${ago(hb.last_seen_at)}` : 'offline'}</span>`;
   }).join('');
   $('staleBanner').hidden = isFresh(S.hb.slots);
 }
@@ -280,7 +274,7 @@ function setRole(role) {
   if (role === cam.role) return;
   if (cam.streaming) { stopStreaming(); toast('Streaming stopped. Press Start to stream in the new mode.'); }
   cam.role = role;
-  document.querySelectorAll('#modeSeg button').forEach((b) => { const on = b.dataset.role === role; b.classList.toggle('is-on', on); b.setAttribute('aria-selected', String(on)); });
+  document.querySelectorAll('#modeSeg button').forEach((b) => { const on = b.dataset.role === role; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
   $('sTarget').textContent = `live-frames/${FAC}/${role}.jpg`;
   $('polyPanel').hidden = role !== 'slots';
   $('polyLayer').style.display = role === 'slots' ? '' : 'none';
@@ -450,14 +444,15 @@ function renderSessions() {
       ? fmtDur(s.duration_seconds ?? (Date.parse(s.exit_at) - Date.parse(s.entry_at)) / 1000)
       : `<span data-entry="${esc(s.entry_at)}">${fmtDur((Date.now() - Date.parse(s.entry_at)) / 1000)}</span> <small class="muted">running</small>`;
     const raw = normPlate(s.plate_raw) !== s.plate_raw ? `<span class="raw">read: ${esc(s.plate_raw)}</span>` : '';
-    return `<tr>
-      <td data-l="Plate"><span class="plate">${esc(s.plate_normalized)}</span>${raw}</td>
+    return `<tr class="${s.status}">
+      <td data-l="Plate"><span class="plate" style="font-size:12px"><span class="num">${esc(s.plate_normalized)}</span></span>${raw}</td>
       <td data-l="Entry (IST)">${fmtIST(s.entry_at)}</td>
       <td data-l="Exit (IST)">${fmtIST(s.exit_at)}</td>
       <td data-l="Duration" class="mono">${dur}</td>
-      <td data-l="Status"><span class="st st-${s.status}">${s.status === 'active' ? 'Active' : 'Closed'}</span></td>
+      <td data-l="Status"><span class="status-pill ${s.status}">${s.status === 'active' ? 'Inside' : 'Left'}</span></td>
     </tr>`;
-  }).join('') : `<tr><td colspan="5" class="empty">No ${S.sessFilter === 'all' ? '' : S.sessFilter + ' '}sessions${q ? ` match “${esc(q)}”` : ' yet'}.</td></tr>`;
+  }).join('') : `<tr><td colspan="5" class="muted">No ${S.sessFilter === 'all' ? '' : S.sessFilter + ' '}sessions${q ? ` match “${esc(q)}”` : ' yet'}.</td></tr>`;
+  renderStats();
 }
 function tickDurations() {
   document.querySelectorAll('#sessBody [data-entry]').forEach((el) => { el.textContent = fmtDur((Date.now() - Date.parse(el.dataset.entry)) / 1000); });
@@ -480,27 +475,28 @@ async function cropSrc(item) {
 function renderReviewBadges() {
   const open = S.reviews.filter((r) => r.status === 'open').length;
   document.querySelectorAll('[data-review-count]').forEach((b) => { b.hidden = !open; b.textContent = open > 99 ? '99+' : open; });
+  $('queueOpen').textContent = open;
 }
 function renderReviews() {
   renderReviewBadges();
   if (S.view !== 'review') return;
   const list = S.reviews.filter((r) => r.status === S.revFilter);
   $('reviewGrid').innerHTML = list.length ? list.map((r) => `
-    <article class="review-card" data-id="${r.id}">
+    <article class="card review-card" data-id="${r.id}">
       <div class="crop"><span>Loading crop…</span></div>
       <div class="rc-body">
         <div class="rc-top"><span class="ocr">${esc(r.plate_raw || '— no text —')}</span><span class="reason r-${esc(r.reason)}">${esc(REASONS[r.reason] || r.reason)}</span></div>
         <div class="rc-meta"><span>${esc(ROLES[r.role] || r.role || '—')} camera</span><span>${fmtIST(r.created_at)} IST</span></div>
         ${r.status === 'open' ? `
-          <label class="field"><span>Correct plate</span><input data-plate value="${esc(normPlate(r.plate_raw))}" autocapitalize="characters" spellcheck="false"></label>
-          <label class="field"><span>Note (optional)</span><input data-note placeholder="e.g. checked on CCTV"></label>
+          <label class="field">Correct plate<input class="input mono" data-plate value="${esc(normPlate(r.plate_raw))}" autocapitalize="characters" spellcheck="false"></label>
+          <label class="field">Note (optional)<input class="input" data-note placeholder="e.g. checked on CCTV"></label>
           <div class="rc-actions">
-            <button class="btn-ghost" data-act="approve" ${r.plate_raw ? '' : 'disabled'}>Approve</button>
-            <button class="btn-ghost" data-act="correct">Correct</button>
-            <button class="btn-yellow" data-act="resolve">Resolve</button>
+            <button class="btn btn-ghost" data-act="approve" ${r.plate_raw ? '' : 'disabled'}>Approve</button>
+            <button class="btn btn-ghost" data-act="correct">Correct</button>
+            <button class="btn btn-amber" data-act="resolve">Resolve</button>
           </div>` : `<p class="rc-note">${esc(r.resolution_note || 'Resolved')}</p>`}
       </div>
-    </article>`).join('') : `<p class="empty panel">${S.revFilter === 'open' ? 'Nothing to review. Every plate was read cleanly.' : 'No resolved items yet.'}</p>`;
+    </article>`).join('') : `<p class="card muted">${S.revFilter === 'open' ? 'Nothing to review. Every plate was read cleanly.' : 'No resolved items yet.'}</p>`;
   list.forEach(async (r) => {
     const el = $('reviewGrid').querySelector(`[data-id="${r.id}"] .crop`);
     const src = await cropSrc(r).catch(() => null);
@@ -533,18 +529,21 @@ async function resolveReview(id, act, card) {
 
 // ---------------- Wiring ----------------
 function wire() {
-  document.querySelectorAll('.nav-item').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
-  $('cameraCta').addEventListener('click', () => setView('camera'));
-  $('bell').addEventListener('click', () => { S.revFilter = 'open'; segOn('revSeg', 'open'); setView('review'); });
+  document.querySelectorAll('.tabbar .tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  document.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => { S.revFilter = 'open'; segOn('revSeg', 'open'); setView(b.dataset.goto); }));
   addEventListener('hashchange', () => setView(location.hash.slice(1), false));
 
-  document.querySelector('.park-grid').addEventListener('click', (e) => {
+  // Slots: pick a bay, then set its status from the menu (manual override for testing).
+  $('aSlots').addEventListener('click', (e) => {
     const b = e.target.closest('[data-bay]');
-    if (b) { S.selected = b.dataset.bay; renderParking(); }
-    const st = e.target.closest('#ovSeg button');
-    if (st && S.selected) setSlotStatus(S.selected, st.dataset.status);
+    if (!b) return;
+    S.selected = S.selected === b.dataset.bay ? null : b.dataset.bay;
+    renderParking();
   });
-  mqMobile.addEventListener('change', renderParking);
+  $('ovSeg').addEventListener('click', (e) => {
+    const st = e.target.closest('button[data-status]');
+    if (st && S.selected) { setSlotStatus(S.selected, st.dataset.status); sound('ping'); }
+  });
 
   $('openCam').addEventListener('click', openCam);
   $('closeCam').addEventListener('click', closeCam);
@@ -558,22 +557,22 @@ function wire() {
   addEventListener('pagehide', () => { stopStreaming(); closeTracks(); });
 
   const seg = (id, key, render) => $(id).addEventListener('click', (e) => {
-    const b = e.target.closest('button'); if (!b) return;
+    const b = e.target.closest('button[data-f]'); if (!b) return;
     S[key] = b.dataset.f; segOn(id, b.dataset.f); render();
   });
   seg('sessSeg', 'sessFilter', renderSessions);
   seg('revSeg', 'revFilter', renderReviews);
   $('sessSearch').addEventListener('input', renderSessions);
-  $('topSearch').addEventListener('input', (e) => {
-    $('sessSearch').value = e.target.value;
-    if (e.target.value && S.view !== 'sessions') { S.sessFilter = 'all'; segOn('sessSeg', 'all'); setView('sessions'); }
-    renderSessions();
-  });
   $('reviewGrid').addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     const card = b.closest('.review-card');
     resolveReview(card.dataset.id, b.dataset.act, card);
   });
+  document.querySelectorAll('.tab, .btn').forEach((b) => b.addEventListener('pointerdown', () => sound('click')));
+
+  $('qrBase').value = localStorage.getItem(QR_KEY) || '';
+  $('qrBase').addEventListener('change', () => { localStorage.setItem(QR_KEY, $('qrBase').value.trim()); drawQR(); });
+  $('qrPrint').addEventListener('click', printQR);
 
   $('signOut').addEventListener('click', async () => {
     stopStreaming();
@@ -582,7 +581,39 @@ function wire() {
     location.replace('login.html');
   });
 }
-function segOn(id, f) { document.querySelectorAll(`#${id} button`).forEach((b) => b.classList.toggle('is-on', b.dataset.f === f)); }
+function segOn(id, f) { document.querySelectorAll(`#${id} button[data-f]`).forEach((b) => b.classList.toggle('on', b.dataset.f === f)); }
+
+// ---------------- Entrance QR code (opens the public live-slots page) ----------------
+// Why an input: the public site is a separate Vercel project on its own domain, so the operator enters it once.
+const QR_KEY = 'pa-public-site';
+function drawQR() {
+  const base = $('qrBase').value.trim().replace(/\/+$/, '');
+  const ok = /^https?:\/\/[^\s/]+/i.test(base);
+  ['qr', 'qrDl', 'qrPrint'].forEach((id) => { $(id).hidden = !ok; });
+  $('qrUrl').textContent = '';
+  $('qrWarn').textContent = ok ? '' : base ? 'Use the full address, starting with https://' : 'Enter the public site address to make the QR code.';
+  if (!ok || typeof window.QRCodeLib !== 'function') return;
+  const url = `${base}/spaces.html#slots/${FAC}`;
+  $('qrUrl').textContent = url;
+  const cv = $('qr'), g = cv.getContext('2d');
+  try {
+    const qr = new window.QRCodeLib(-1, window.QRErrorCorrectLevel.M);
+    qr.addData(url); qr.make();
+    const n = qr.getModuleCount(), quiet = 2, cell = Math.floor(cv.width / (n + quiet * 2));
+    const off = Math.floor((cv.width - cell * n) / 2);
+    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = '#15171b';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect(off + c * cell, off + r * cell, cell, cell);
+    $('qrDl').href = cv.toDataURL('image/png');
+  } catch { $('qrWarn').textContent = 'QR code could not be generated.'; }
+}
+function printQR() {
+  const w = open('', '_blank');
+  if (!w) return toast('Allow pop-ups to print', true);
+  w.document.write(`<title>Park Assist QR</title><body style="font-family:Arial;text-align:center;padding:40px">
+    <h1 style="font-size:44px;margin:0">PARK ASSIST</h1><p style="font-size:22px">Scan to see free parking slots</p>
+    <img src="${$('qr').toDataURL()}" style="width:340px;image-rendering:pixelated"><p style="font-size:14px;color:#555">${esc($('qrUrl').textContent)}</p></body>`);
+  w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+}
 
 function setUser() {
   const email = S.preview ? 'localhost · sample data' : S.user?.email || '';
@@ -621,6 +652,7 @@ function setUser() {
   renderParking();
   renderHeartbeats();
   renderReviewBadges();
+  drawQR();
   setView(location.hash.slice(1) || 'parking', false);
   setInterval(() => { renderHeartbeats(); tickDurations(); }, 1000);
 })();

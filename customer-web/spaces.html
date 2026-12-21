@@ -1,75 +1,94 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Parking spaces · Park Assist</title>
-  <meta name="description" content="Live parking availability. Pick a facility to see which bays are free right now.">
-  <meta name="theme-color" content="#0E1015">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,200&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/spaces.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#15171b">
+<title>Park Assist – Find Parking</title>
+<meta name="description" content="Live parking availability. Pick a parking area to see which slots are free right now.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800;900&family=IBM+Plex+Mono:wght@500;700&family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-  <!-- ===== Directory view (/spaces.html) ===== -->
-  <div class="view" id="directory" hidden>
-    <header class="dir-hdr">
-      <a href="/" class="dir-logo" aria-label="Park Assist home"><img src="assets/logo-horizontal-yellow.svg" alt="Park Assist" width="120" height="47"></a>
-      <span class="mode-badge" data-mode-badge hidden></span>
-    </header>
-    <section class="dir-head">
-      <h1>Parking spaces</h1>
-      <p class="muted">Live availability across campuses and malls. Pick a place to see its bays.</p>
-      <label class="search">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="dirSearch" type="search" placeholder="Search malls or colleges" autocomplete="off" aria-label="Search facilities">
-      </label>
-    </section>
-    <ul class="dir-list" id="dirList" aria-live="polite"></ul>
-    <p class="dir-note muted">More malls and colleges join as their cameras come online.</p>
-  </div>
+<header class="topbar">
+  <a class="brand" href="/" aria-label="Park Assist home"><span class="p-badge">P</span>Park Assist</a>
+  <span class="spacer"></span>
+  <span class="chip chip-demo" id="liveChip"><i class="dot"></i>Connecting</span>
+  <button class="sound-toggle" aria-label="Turn sound off">
+    <svg class="on-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+    <svg class="off-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></svg>
+  </button>
+</header>
+<div class="demo-banner" id="modeBanner"></div>
 
-  <!-- ===== Live map view (/spaces.html?id=epcet) ===== -->
-  <div class="view map-view" id="mapView" hidden>
-    <header class="topbar">
-      <a class="round-btn" href="spaces.html" aria-label="Back to all facilities">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
-      </a>
-      <h1 class="topbar-title"><span id="facName">EPCET</span> · Parking Spot</h1>
-      <a class="round-btn" href="/" aria-label="Close and go home">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
-      </a>
-    </header>
-
-    <div class="floors" role="tablist" aria-label="Floor">
-      <button class="floor is-active" role="tab" aria-selected="true">Ground floor</button>
+<main class="app">
+  <!-- ===== Parking areas (directory) ===== -->
+  <section class="view" id="v-near" aria-label="Parking areas">
+    <div class="v-head">
+      <div><h1 class="v-title">Parking spaces</h1><p class="v-sub">Live free slots at every parking area. Pick one to see its bays.</p></div>
     </div>
-    <div class="zone">
-      <span class="zone-title">A &amp; B slots</span>
-      <span class="zone-sub muted" id="facSub">East Point College of Engineering</span>
+    <label class="search-field"><span class="sr-only">Search parking areas</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <input class="input" id="dirSearch" type="search" placeholder="Search malls or colleges" autocomplete="off">
+    </label>
+    <div class="area-list" id="dirList" aria-live="polite"></div>
+    <p class="v-sub dir-note">More malls and colleges join as their cameras come online.</p>
+  </section>
+
+  <!-- ===== Live slots ===== -->
+  <section class="view" id="v-slots" aria-label="Live slots">
+    <div class="v-head">
+      <div><p class="kicker" id="slArea">Parking</p><h1 class="v-title">Live slots</h1><p class="v-sub" id="slAddr"></p></div>
+      <span class="updated" id="slUpdated" aria-live="polite"></span>
     </div>
-
-    <div class="lot-wrap">
-      <div class="lot" id="lot" aria-label="Bay map">
-        <div class="col col-a" id="colA"></div>
-        <div class="lane" aria-hidden="true"><span class="lane-label">Entry</span></div>
-        <div class="col col-b" id="colB"></div>
-      </div>
-      <p class="lot-msg" id="lotMsg" hidden></p>
+    <div class="counters" aria-live="polite">
+      <div class="card counter free"><b id="cFree">–</b><span>Free</span></div>
+      <div class="card counter busy"><b id="cBusy">–</b><span>Occupied</span></div>
+      <div class="card counter unknown"><b id="cUnknown">–</b><span>Unknown</span></div>
     </div>
+    <div class="reco" id="reco"><span class="big" id="recoSlot">–</span><p id="recoText">Finding the nearest free slot…</p></div>
+    <div class="lot" id="lot" aria-label="Parking layout"></div>
+    <p class="lot-msg" id="lotMsg" hidden></p>
+    <div class="legend">
+      <span><i style="background:var(--free)"></i>Free</span><span><i style="background:var(--busy)"></i>Occupied</span>
+      <span><i style="background:var(--blocked)"></i>Unknown</span><span><i style="background:var(--amber)"></i>Nearest free slot</span>
+    </div>
+    <div class="slot-actions">
+      <a class="btn btn-amber" id="slDir" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 11 18-8-8 18-2-8z"/></svg>Directions</a>
+      <a class="btn btn-ghost" href="#near">Other parking areas</a>
+    </div>
+  </section>
 
-    <footer class="summary" aria-live="polite">
-      <div class="sum-stats">
-        <div class="stat"><i class="dot dot-av"></i><b id="nAv">–</b><span>Available</span></div>
-        <div class="stat"><i class="dot dot-oc"></i><b id="nOc">–</b><span>Occupied</span></div>
-        <div class="stat"><i class="dot dot-un"></i><b id="nUn">–</b><span>Unknown</span></div>
-      </div>
-      <div class="fresh" id="fresh"><i class="dot"></i><span>Connecting…</span></div>
-    </footer>
-  </div>
+  <!-- ===== Services (coming soon) ===== -->
+  <section class="view" id="v-services" aria-label="Services">
+    <div class="v-head"><div><h1 class="v-title">Services</h1><p class="v-sub">Coming in the next version of Park Assist, booked while your car is parked.</p></div></div>
+    <div class="svc-grid">
+      <div class="card svc"><span class="soon">SOON</span>
+        <span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3s5 5.5 5 9.5a5 5 0 0 1-10 0C7 8.5 12 3 12 3z"/></svg></span>
+        <h3>Car wash</h3><p>Exterior wash done while you shop or attend class.</p></div>
+      <div class="card svc"><span class="soon">SOON</span>
+        <span class="ic"><svg viewBox="0 0 24 24"><path d="M4 20 14 10M14 4l6 6-4 4-6-6zM4 20h6"/></svg></span>
+        <h3>Interior cleaning</h3><p>In-depth vacuum and cleaning of seats, mats and dashboard.</p></div>
+      <div class="card svc"><span class="soon">SOON</span>
+        <span class="ic"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span>
+        <h3>EV charging</h3><p>Reserve a slot with a charging port for your electric vehicle.</p></div>
+    </div>
+  </section>
+</main>
 
-  <script type="module" src="js/spaces.js"></script>
+<nav class="tabbar" aria-label="App sections">
+  <a class="tab" href="#near" data-v="near"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>Spaces</a>
+  <a class="tab" href="#slots/epcet" data-v="slots"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="16" rx="1"/><rect x="17" y="4" width="4" height="16" rx="1"/></svg>Slots</a>
+  <a class="tab" href="#services" data-v="services"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Services</a>
+</nav>
+<div class="toast" id="toast" role="status"></div>
+
+<script src="js/sound.js"></script>
+<script type="module" src="js/spaces.js"></script>
 </body>
 </html>

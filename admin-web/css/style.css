@@ -1,0 +1,86 @@
+/* ===== Park Assist – shared styles ===== */
+:root {
+  --asphalt: #15171b;
+  --asphalt-2: #1d2026;
+  --asphalt-3: #2a2e36;
+  --line: #3a3f49;
+  --paint: #f2f0e9;          /* road-marking white */
+  --amber: #f5b400;          /* road-marking yellow, brand accent */
+  --amber-2: #ffcf4a;
+  --free: #22c27a;
+  --busy: #ef4b52;
+  --blocked: #8a909c;
+  --muted: #9aa1ad;
+  --text: #f4f5f7;
+  --radius: 16px;
+  --display: "Big Shoulders Display", "Bahnschrift", "Arial Narrow", sans-serif;
+  --body: "Manrope", "Segoe UI", Arial, sans-serif;
+  --mono: "IBM Plex Mono", "Courier New", monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  background: var(--asphalt);
+  color: var(--text);
+  font-family: var(--body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+a { color: inherit; text-decoration: none; }
+button { font: inherit; cursor: pointer; border: 0; background: none; color: inherit; }
+img, svg { display: block; }
+.mono { font-family: var(--mono); }
+.display { font-family: var(--display); text-transform: uppercase; letter-spacing: .02em; }
+.kicker {
+  font-size: 12px; font-weight: 700; letter-spacing: .22em; text-transform: uppercase; color: var(--amber);
+}
+.muted { color: var(--muted); }
+.wrap { width: min(1180px, 100% - 40px); margin-inline: auto; }
+
+/* buttons */
+.btn {
+  display: inline-flex; align-items: center; gap: 10px;
+  padding: 14px 22px; border-radius: 999px; font-weight: 700; font-size: 15px;
+  transition: transform .2s ease, background .2s ease, box-shadow .2s ease;
+}
+.btn:active { transform: scale(.97); }
+.btn-amber { background: var(--amber); color: #15171b; box-shadow: 0 8px 30px -8px rgba(245, 180, 0, .55); }
+.btn-amber:hover { background: var(--amber-2); transform: translateY(-2px); }
+.btn-ghost { border: 1.5px solid var(--line); color: var(--text); }
+.btn-ghost:hover { border-color: var(--paint); }
+.btn svg { width: 18px; height: 18px; }
+
+/* status chips */
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; letter-spacing: .04em;
+}
+.chip-live { background: rgba(34, 194, 122, .14); color: var(--free); }
+.chip-demo { background: rgba(154, 161, 173, .14); color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.chip-live .dot { animation: pulse 1.6s infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+
+/* Indian-style number plate */
+.plate {
+  display: inline-flex; align-items: stretch; background: #fff; color: #111; border: 2px solid #111;
+  border-radius: 6px; font-family: var(--mono); font-weight: 700; overflow: hidden; letter-spacing: .08em;
+}
+.plate .ind { background: #1f4fb8; color: #fff; font-size: 9px; padding: 2px 5px; display: grid; place-items: center; letter-spacing: 0; }
+.plate .num { padding: 4px 10px; }
+
+/* sound toggle */
+.sound-toggle {
+  width: 40px; height: 40px; border-radius: 50%; border: 1.5px solid var(--line); display: grid; place-items: center;
+}
+.sound-toggle svg { width: 18px; height: 18px; }
+.sound-toggle.off .on-icon, .sound-toggle:not(.off) .off-icon { display: none; }
+
+/* focus */
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+[hidden] { display: none !important; }

@@ -1,219 +1,281 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Park Assist · Know the free bay before you turn in</title>
-  <meta name="description" content="Park Assist shows which parking bays are free right now, read live by a camera. Live at EPCET, Bengaluru. No number plates are ever shown.">
-  <meta name="theme-color" content="#000000">
-  <meta property="og:title" content="Park Assist · Know the free bay before you turn in">
-  <meta property="og:description" content="Live, camera-read parking availability for the EPCET campus in Bengaluru. No number plates are ever shown.">
-  <meta property="og:type" content="website">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,200;0,6..72,300;1,6..72,200&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://unpkg.com/lenis@1/dist/lenis.css">
-  <link rel="stylesheet" href="css/landing.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Park Assist · Know your slot before you park</title>
+<meta name="description" content="Park Assist: smart parking with number plate recognition and live slot status. Live at EPCET, Bengaluru. Drivers never see number plates.">
+<meta name="theme-color" content="#15171b">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800;900&family=IBM+Plex+Mono:wght@500;700&family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/landing.css">
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
 
-  <!-- Intro: a short statement that clears word by word (skipped for reduced motion and on repeat visits) -->
-  <div class="intro" id="intro" aria-hidden="true" hidden>
-    <img src="assets/logo-icon-yellow.svg" alt="" width="40" height="40" class="intro-mark">
-    <p class="intro-line label">Every bay on campus, read by a camera and shown to you in about a second.</p>
+<!-- ================= LOADER: unlock, doors, headlights, horn, drive away ================= -->
+<div id="loader" role="dialog" aria-label="Park Assist is loading">
+  <div class="ld-brand display">Park<span>Assist</span></div>
+  <div class="ld-stage">
+    <svg class="ld-bay" viewBox="0 0 400 520" aria-hidden="true">
+      <path d="M60 20 V500 M340 20 V500 M60 500 H340" stroke="#f2f0e9" stroke-width="6" fill="none" stroke-linecap="round" opacity=".55"/>
+      <text x="200" y="470" text-anchor="middle" class="ld-bay-label">A3</text>
+    </svg>
+    <svg id="ldCar" class="ld-car" viewBox="-110 -200 220 400" aria-hidden="true">
+      <g id="carRoot" transform="rotate(-90)">
+        <!-- headlight beams -->
+        <defs>
+          <linearGradient id="beam" x1="0" x2="1">
+            <stop offset="0" stop-color="#fff6c9" stop-opacity=".9"/>
+            <stop offset="1" stop-color="#fff6c9" stop-opacity="0"/>
+          </linearGradient>
+          <radialGradient id="glow"><stop offset="0" stop-color="#fffbe6"/><stop offset="1" stop-color="#fffbe6" stop-opacity="0"/></radialGradient>
+        </defs>
+        <g id="beams" opacity="0">
+          <polygon points="96,-34 260,-95 260,15 96,-22" fill="url(#beam)"/>
+          <polygon points="96,34 260,95 260,-15 96,22" fill="url(#beam)"/>
+        </g>
+        <ellipse cx="0" cy="6" rx="112" ry="56" fill="#000" opacity=".45"/>
+        <!-- wheels -->
+        <rect x="48" y="-52" width="34" height="12" rx="4" fill="#0b0c0e"/><rect x="48" y="40" width="34" height="12" rx="4" fill="#0b0c0e"/>
+        <rect x="-82" y="-52" width="34" height="12" rx="4" fill="#0b0c0e"/><rect x="-82" y="40" width="34" height="12" rx="4" fill="#0b0c0e"/>
+        <!-- doors (swing open on unlock) -->
+        <g id="doorL"><rect x="-34" y="-50" width="58" height="10" rx="3" fill="#d99c00" stroke="#15171b" stroke-width="2"/></g>
+        <g id="doorR"><rect x="-34" y="40" width="58" height="10" rx="3" fill="#d99c00" stroke="#15171b" stroke-width="2"/></g>
+        <!-- body -->
+        <rect x="-100" y="-44" width="200" height="88" rx="30" fill="#f5b400"/>
+        <rect x="-100" y="-44" width="200" height="88" rx="30" fill="none" stroke="#15171b" stroke-width="2"/>
+        <path d="M58 -30 Q88 0 58 30" stroke="#c98f00" stroke-width="3" fill="none"/>
+        <path d="M30 -38 L60 -30 Q72 0 60 30 L30 38 Z" fill="#1e2a38"/>
+        <rect x="-50" y="-36" width="80" height="72" rx="14" fill="#e3a600"/>
+        <path d="M-50 -36 L-74 -30 Q-82 0 -74 30 L-50 36 Z" fill="#1e2a38"/>
+        <rect x="-34" y="-46" width="58" height="4" fill="#15171b" opacity=".5"/><rect x="-34" y="42" width="58" height="4" fill="#15171b" opacity=".5"/>
+        <!-- mirrors -->
+        <rect x="22" y="-54" width="10" height="8" rx="2" fill="#d99c00"/><rect x="22" y="46" width="10" height="8" rx="2" fill="#d99c00"/>
+        <!-- lights -->
+        <rect x="90" y="-36" width="9" height="16" rx="4" fill="#fffbe6" id="hlL"/>
+        <rect x="90" y="20" width="9" height="16" rx="4" fill="#fffbe6" id="hlR"/>
+        <circle id="glowL" cx="96" cy="-28" r="26" fill="url(#glow)" opacity="0"/>
+        <circle id="glowR" cx="96" cy="28" r="26" fill="url(#glow)" opacity="0"/>
+        <rect x="-100" y="-34" width="7" height="16" rx="3" fill="#ef4b52"/>
+        <rect x="-100" y="18" width="7" height="16" rx="3" fill="#ef4b52"/>
+        <g class="indicator" opacity="0">
+          <circle cx="86" cy="-40" r="7" fill="#ffb020"/><circle cx="86" cy="40" r="7" fill="#ffb020"/>
+          <circle cx="-88" cy="-40" r="7" fill="#ffb020"/><circle cx="-88" cy="40" r="7" fill="#ffb020"/>
+        </g>
+      </g>
+    </svg>
   </div>
 
-  <header class="hdr" id="hdr">
-    <span class="hdr-place label">EPCET <i aria-hidden="true">·</i> Bengaluru</span>
-    <a class="hdr-logo" href="/" aria-label="Park Assist home">
-      <img src="assets/logo-icon-yellow.svg" alt="" width="40" height="40">
-    </a>
-    <button class="hdr-menu label" id="navOpen" type="button" aria-label="Menu" aria-expanded="false" aria-controls="menu">
-      <span class="hdr-menu-text" data-open="Menu" data-close="Close">Menu</span>
-      <span class="burger" aria-hidden="true"><i></i><i></i></span>
-    </button>
-  </header>
+  <div class="ld-bottom">
+    <div class="ld-road" aria-hidden="true"><div class="ld-fill" id="ldFill"></div></div>
+    <div class="ld-row">
+      <span class="ld-status" id="ldStatus">Warming up the engine…</span>
+      <span class="ld-pct mono" id="ldPct">0%</span>
+    </div>
+    <div class="ld-actions" id="ldActions">
+      <button class="btn btn-amber" id="startBtn" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="2" width="10" height="20" rx="5"/><circle cx="12" cy="8" r="1.6" fill="currentColor"/><path d="M10 13h4M10 16h4"/></svg>
+        Unlock &amp; start
+      </button>
+      <button class="ld-skip" id="skipBtn" disabled>Enter without sound</button>
+    </div>
+  </div>
+</div>
 
-  <nav class="menu" id="menu" aria-label="Main" hidden>
-    <ul class="menu-list">
-      <li><a href="/spaces.html">Spaces</a></li>
-      <li><a href="#how">How it works</a></li>
-      <li><a href="#places">Places</a></li>
-    </ul>
-    <p class="menu-note label">No number plate is ever shown on this site.</p>
+<!-- ================= NAV ================= -->
+<header class="nav" id="nav">
+  <a href="#top" class="nav-logo display" aria-label="Park Assist home"><span class="p-badge">P</span>Park Assist</a>
+  <nav class="nav-links" aria-label="Sections">
+    <a href="#features">Features</a><a href="#about">How it works</a><a href="#team">Team</a>
   </nav>
+  <div class="nav-right">
+    <button class="sound-toggle" aria-label="Turn sound off">
+      <svg class="on-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+      <svg class="off-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></svg>
+    </button>
+    <a href="/spaces.html" class="btn btn-amber nav-cta">Open app</a>
+  </div>
+</header>
 
-  <main id="main">
-    <!-- 1 · Hero: an overhead lot at night; scrolling dollies the camera into the free bay -->
-    <section class="hero" id="hero" aria-labelledby="heroTitle">
-      <div class="hero-art" id="heroArt" aria-hidden="true"></div>
-      <div class="hero-shade" aria-hidden="true"></div>
-      <div class="hero-copy">
-        <h1 id="heroTitle" class="display xl split-words">
-          <span class="line">Know the free bay</span>
-          <span class="line">before you turn in</span>
-        </h1>
-        <p class="body hero-sub">Camera-read parking for the EPCET campus in Bengaluru. Open the live map, see what is free, drive straight to it.</p>
-        <a class="btn btn-solid" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-      </div>
-      <div class="hero-foot label" aria-hidden="true"><span>Scroll</span><i></i></div>
-    </section>
-
-    <!-- 2 · Approach: a centred line, then a card that opens to full width -->
-    <section class="approach" id="how" aria-labelledby="approachTitle">
-      <p class="approach-lead display md split-words">
-        <span class="line">A camera watches the lot.</span>
-        <span class="line">You just watch the map.</span>
-      </p>
-      <div class="approach-card" id="approachCard">
-        <div class="approach-art" id="approachArt" aria-hidden="true"></div>
-        <div class="approach-inner">
-          <h2 id="approachTitle" class="display lg">How the lot<br>is read</h2>
-          <div class="approach-side">
-            <p class="body">One overhead camera covers bays A1 to A5 and B1 to B5. A vision model decides, bay by bay, whether a car is standing in it, and the answer reaches this site over a live connection.</p>
-            <a class="btn" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-          </div>
-        </div>
-      </div>
-      <ul class="facts" aria-label="The numbers behind the map">
-        <li><b>10</b><span>bays watched</span></li>
-        <li><b>A1–B5</b><span>two facing rows</span></li>
-        <li><b>~1 s</b><span>camera to phone</span></li>
-        <li><b>10 s</b><span>silent camera → Unknown</span></li>
-        <li><b>0</b><span>plates shown</span></li>
-      </ul>
-    </section>
-
-    <!-- 3 · Three steps in order: seen → sent → honest -->
-    <section class="steps" aria-label="How a bay reaches your phone">
-      <div class="steps-media" aria-hidden="true">
-        <div class="steps-glow"></div>
-        <div class="steps-card">
-          <div class="step-art is-on" data-art="0"></div>
-          <div class="step-art" data-art="1"></div>
-          <div class="step-art" data-art="2"></div>
-        </div>
-      </div>
-      <div class="steps-list">
-        <article class="step" data-step="0">
-          <p class="step-count"><b>01</b> / 03</p>
-          <h3 class="display lg">Seen</h3>
-          <p class="body">The camera looks at every painted bay, every second, and marks it taken or free. No sensors in the ground, nothing to fit in your car.</p>
-          <a class="btn" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-        </article>
-        <article class="step" data-step="1">
-          <p class="step-count"><b>02</b> / 03</p>
-          <h3 class="display lg">Sent</h3>
-          <p class="body">The change travels straight to your phone over a live connection. No refresh button, no app to download.</p>
-          <a class="btn" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-        </article>
-        <article class="step" data-step="2">
-          <p class="step-count"><b>03</b> / 03</p>
-          <h3 class="display lg">Honest</h3>
-          <p class="body">If the camera goes quiet for ten seconds, every bay turns Unknown. We would rather say we don’t know than send you to a bay that is gone.</p>
-          <a class="btn" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-        </article>
-      </div>
-    </section>
-
-    <!-- 4 · Statement with a scrubbed character fill -->
-    <section class="statement" aria-labelledby="statementTitle">
-      <div class="statement-copy">
-        <h2 id="statementTitle" class="display md fill-chars">A parking space should be found at the gate, not on the third lap around the lot.</h2>
-        <p class="body">Park Assist shows the public one thing only: whether a bay is free. Everything else stays with the people who run the car park.</p>
-        <a class="btn" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-      </div>
-      <figure class="statement-art" id="statementArt" aria-hidden="true"></figure>
-    </section>
-
-    <!-- 5 · Stacked panels: what you get -->
-    <section class="panels" aria-label="What the map gives you">
-      <article class="panel">
-        <div class="panel-copy">
-          <h3 class="display lg">Live map</h3>
-          <p class="body">Two facing rows around one driving lane, drawn the way you see them from the driver’s seat. Free bays glow; taken bays show a car.</p>
-          <a class="btn" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-          <p class="panel-spec mono">Ground floor · A1–A5 · B1–B5</p>
-        </div>
-        <div class="panel-art" data-panel-art="map" aria-hidden="true"></div>
-      </article>
-      <article class="panel">
-        <div class="panel-copy">
-          <h3 class="display lg">No plates</h3>
-          <p class="body">Number plates are read at the gate for the operators and never leave their console. This site only knows free, taken or unknown.</p>
-          <a class="btn" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-          <p class="panel-spec mono">Public data · places · bays · camera check-in</p>
-        </div>
-        <div class="panel-art" data-panel-art="plate" aria-hidden="true"></div>
-      </article>
-      <article class="panel">
-        <div class="panel-copy">
-          <h3 class="display lg">One directory</h3>
-          <p class="body">EPCET is live first. Malls and more colleges join the same map as their cameras come online.</p>
-          <a class="btn" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
-          <p class="panel-spec mono">Live · EPCET, Bengaluru — Next · malls, colleges</p>
-        </div>
-        <div class="panel-art" data-panel-art="list" aria-hidden="true"></div>
-      </article>
-    </section>
-
-    <!-- 6 · Signature: a car drives the lane and parks in the free bay as you scroll -->
-    <section class="drive" id="drive" aria-labelledby="driveTitle">
-      <div class="drive-stage">
-        <h2 id="driveTitle" class="drive-title">
-          <span class="drive-word display giant fill-chars" data-scrub="drive">Circling</span>
-          <span class="drive-end display xl">is over.</span>
-        </h2>
-        <div class="drive-art" id="driveArt" aria-hidden="true"></div>
-        <p class="body drive-note">The search happened on your phone before you reached the gate. Drive in, park, done.</p>
-      </div>
-    </section>
-
-    <!-- 7 · Places -->
-    <section class="places" id="places" aria-label="Places">
-      <a class="place" href="/spaces.html?id=epcet">
-        <div class="place-art" data-place-art="epcet" aria-hidden="true"></div>
-        <div class="place-copy">
-          <h3 class="display lg">EPCET</h3>
-          <p class="body">East Point College of Engineering, Bengaluru · Ground floor · 10 bays</p>
-          <span class="btn"><span class="btn-label">Show parking spaces</span></span>
-        </div>
+<main id="top">
+<!-- ================= HERO ================= -->
+<section class="hero">
+  <div class="hero-floor" aria-hidden="true"><div class="hero-bays"></div></div>
+  <div class="hero-sweep" aria-hidden="true"></div>
+  <div class="hero-inner wrap">
+    <p class="kicker hero-kicker">Smart Parking Management System with Number Plate Recognition</p>
+    <h1 class="hero-title display" aria-label="Park Assist">
+      <span class="hl">Park</span><span class="hl hl-2">Assist</span>
+    </h1>
+    <p class="hero-sub">Know your slot <em>before</em> you park.</p>
+    <div class="hero-ctas">
+      <a href="/spaces.html" class="btn btn-amber">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+        Show parking spaces
       </a>
-      <div class="place is-soon">
-        <div class="place-art" data-place-art="next" aria-hidden="true"></div>
-        <div class="place-copy">
-          <h3 class="display lg">Malls &amp; colleges</h3>
-          <p class="body">Multi-floor directories with the same honest map, floor by floor.</p>
-          <span class="label soon">Coming next</span>
+      <a href="#how" class="btn btn-ghost">See how it works</a>
+    </div>
+  </div>
+  <div class="scroll-cue" aria-hidden="true"><span>Scroll</span><i></i></div>
+</section>
+
+<!-- ================= FEATURES ================= -->
+<section class="features wrap" id="features">
+  <p class="kicker reveal">Everything in one tap</p>
+  <h2 class="section-title display reveal">No more circling.<br>No more guessing.</h2>
+  <div class="feat-grid">
+    <a class="feat reveal" href="/spaces.html#slots/epcet"><span class="feat-ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="16" rx="1"/><rect x="17" y="4" width="4" height="16" rx="1"/></svg></span>
+      <h3>Live slot status</h3><p>Every slot in green or red, updated about a second after the camera sees it.</p></a>
+    <a class="feat reveal" href="/spaces.html#near"><span class="feat-ic"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg></span>
+      <h3>Every parking area</h3><p>Campuses and malls in one list, each with its live free count and directions.</p></a>
+    <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.5M12 17h.01"/></svg></span>
+      <h3>Honest when offline</h3><p>If a camera goes quiet for 10 seconds, every slot shows Unknown instead of a stale “free”.</p></div>
+    <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 12h10"/></svg></span>
+      <h3>Plate recognition</h3><p>The camera reads number plates at entry and exit. No tickets.</p></div>
+    <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></span>
+      <h3>Secure records</h3><p>Every vehicle is linked to its slot and time. Drivers never see other plates.</p></div>
+    <a class="feat reveal" href="/spaces.html#services"><span class="feat-ic"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span>
+      <h3>Smart services <em>soon</em></h3><p>Car wash, interior cleaning and EV charging, booked from the same app.</p></a>
+  </div>
+</section>
+
+<!-- ================= USES marquee ================= -->
+<section class="uses" aria-label="Uses of Park Assist">
+  <div class="marquee display" aria-hidden="true">
+    <div class="mq-track">
+      <span>Vehicle security</span><i>P</i><span>No collisions</span><i>P</i><span>Organised parking</span><i>P</i><span>Time saved</span><i>P</i>
+      <span>Vehicle security</span><i>P</i><span>No collisions</span><i>P</i><span>Organised parking</span><i>P</i><span>Time saved</span><i>P</i>
+    </div>
+  </div>
+  <p class="sr-only">Uses: vehicle security, prevention of collisions, organised parking, time management.</p>
+</section>
+
+<!-- ================= CTA ================= -->
+<section class="cta">
+  <div class="cta-lines" aria-hidden="true"></div>
+  <h2 class="display reveal">Park smarter.</h2>
+  <div class="hero-ctas reveal">
+    <a href="/spaces.html" class="btn btn-amber">Open Park Assist</a>
+    <a href="#how" class="btn btn-ghost">See how it works</a>
+  </div>
+</section>
+<!-- ================= ABOUT THE PROJECT (for the panel) ================= -->
+<section class="about-head wrap" id="about">
+  <p class="kicker reveal">About the project</p>
+  <h2 class="section-title display reveal">How Park Assist<br>works.</h2>
+  <p class="about-sub reveal">Scroll to follow one car from the entrance to its slot.</p>
+</section>
+<!-- ================= STORY (pinned, scroll-driven) ================= -->
+<section class="story" id="how" aria-label="How Park Assist works">
+  <div class="story-pin">
+    <div class="story-captions">
+      <p class="kicker">How it works</p>
+      <div class="story-progress"><i id="storyBar"></i></div>
+      <ol class="steps">
+        <li class="step"><b>01</b><div><h3>Arrive</h3><p>A car reaches the entrance. The entry camera wakes up.</p></div></li>
+        <li class="step"><b>02</b><div><h3>Scan</h3><p>The number plate is read and saved with the date and entry time.</p></div></li>
+        <li class="step"><b>03</b><div><h3>Assist</h3><p>The driver scans the QR code and sees every free slot, live.</p></div></li>
+        <li class="step"><b>04</b><div><h3>Park</h3><p>The camera follows the car to its slot and links the number to that slot.</p></div></li>
+        <li class="step"><b>05</b><div><h3>Update</h3><p>A3 turns occupied for the next driver. When the car leaves, it turns free again.</p></div></li>
+      </ol>
+    </div>
+
+    <div class="story-stage">
+      <svg id="lot" viewBox="0 0 1200 760" aria-hidden="true">
+        <rect x="0" y="0" width="1200" height="760" rx="28" fill="#1d2026"/>
+        <!-- entry road -->
+        <rect x="55" y="320" width="130" height="440" fill="#262a31"/>
+        <path d="M120 740 V600" stroke="#f2f0e9" stroke-width="5" stroke-dasharray="26 22" opacity=".5"/>
+        <text x="120" y="735" text-anchor="middle" class="lot-label">ENTRY</text>
+        <!-- main lane -->
+        <rect x="55" y="320" width="1120" height="130" fill="#262a31"/>
+        <path d="M220 385 H1150" stroke="#f2f0e9" stroke-width="5" stroke-dasharray="26 22" opacity=".45"/>
+        <!-- top bays A1-A6 -->
+        <g id="baysA"></g>
+        <!-- bottom bays B (decor, mostly full) -->
+        <g id="baysB"></g>
+        <!-- gate -->
+        <rect x="40" y="532" width="14" height="22" rx="3" fill="#8a909c"/>
+        <g id="barrier"><rect x="47" y="538" width="150" height="10" rx="5" fill="#f5b400"/>
+          <rect x="77" y="538" width="20" height="10" fill="#15171b"/><rect x="117" y="538" width="20" height="10" fill="#15171b"/><rect x="157" y="538" width="20" height="10" fill="#15171b"/></g>
+        <!-- entry camera -->
+        <g id="cam">
+          <rect x="205" y="455" width="8" height="120" fill="#8a909c"/>
+          <rect x="190" y="450" width="44" height="24" rx="5" fill="#0d0f12" stroke="#f2f0e9" stroke-width="2"/>
+          <circle cx="196" cy="462" r="7" fill="#7fb2f0"/>
+          <circle id="camLed" cx="226" cy="456" r="3" fill="#ef4b52"/>
+        </g>
+        <polygon id="scanBeam" points="192,462 60,560 180,560" fill="#f5b400" opacity="0"/>
+        <rect id="scanLine" x="62" y="560" width="116" height="4" fill="#ffcf4a" opacity="0"/>
+        <!-- QR stand -->
+        <g id="qrStand">
+          <rect x="226" y="610" width="6" height="60" fill="#8a909c"/>
+          <rect x="200" y="560" width="58" height="58" rx="6" fill="#fff"/>
+          <rect x="206" y="566" width="16" height="16" fill="#15171b"/><rect x="236" y="566" width="16" height="16" fill="#15171b"/>
+          <rect x="206" y="596" width="16" height="16" fill="#15171b"/><rect x="230" y="590" width="7" height="7" fill="#15171b"/>
+          <rect x="241" y="601" width="9" height="9" fill="#15171b"/>
+        </g>
+        <!-- moving car (drawn pointing right, motion path rotates it) -->
+        <g id="storyCar">
+          <g transform="scale(.62)">
+            <ellipse cx="0" cy="6" rx="110" ry="54" fill="#000" opacity=".45"/>
+            <rect x="-100" y="-44" width="200" height="88" rx="30" fill="#f5b400" stroke="#15171b" stroke-width="2"/>
+            <path d="M30 -38 L60 -30 Q72 0 60 30 L30 38 Z" fill="#1e2a38"/>
+            <rect x="-50" y="-36" width="80" height="72" rx="14" fill="#e3a600"/>
+            <path d="M-50 -36 L-74 -30 Q-82 0 -74 30 L-50 36 Z" fill="#1e2a38"/>
+            <rect x="90" y="-36" width="9" height="16" rx="4" fill="#fffbe6"/><rect x="90" y="20" width="9" height="16" rx="4" fill="#fffbe6"/>
+            <rect x="-100" y="-34" width="7" height="16" rx="3" fill="#ef4b52"/><rect x="-100" y="18" width="7" height="16" rx="3" fill="#ef4b52"/>
+            <rect x="-101" y="-12" width="10" height="24" rx="2" fill="#fff"/>
+          </g>
+        </g>
+        <path id="path1" d="M120,820 L120,610" fill="none"/>
+        <path id="path2" d="M120,610 L120,430 Q120,385 170,385 L600,385 Q655,385 655,330 L655,205" fill="none"/>
+      </svg>
+
+      <!-- plate readout -->
+      <div class="readout" id="readout">
+        <span class="kicker">Entry camera</span>
+        <div class="plate"><span class="ind">IND</span><span class="num" id="plateText">&nbsp;</span></div>
+        <span class="readout-meta mono" id="readoutMeta">Reading plate…</span>
+      </div>
+
+      <!-- driver phone -->
+      <div class="phone" id="phone">
+        <div class="phone-notch"></div>
+        <div class="phone-screen">
+          <div class="ph-head"><span class="p-badge sm">P</span><b>Park Assist</b><span class="chip chip-live"><i class="dot"></i>Live</span></div>
+          <p class="ph-area">EPCET Campus Parking</p>
+          <div class="ph-count"><b id="phFree">3</b> free <span>of 5</span></div>
+          <div class="ph-grid" id="phGrid"></div>
+          <p class="ph-hint" id="phHint">Nearest free slot: <b>A1</b></p>
         </div>
       </div>
-    </section>
-  </main>
-
-  <!-- 8 · Footer -->
-  <footer class="ftr">
-    <div class="ftr-copy">
-      <p class="display xl ftr-title"><span class="line">Check the lot</span><span class="line">before you leave</span></p>
-      <a class="btn btn-solid" href="/spaces.html"><span class="btn-label">Show parking spaces</span></a>
     </div>
-    <div class="ftr-art" id="ftrArt" aria-hidden="true"></div>
-    <div class="ftr-row">
-      <img src="assets/logo-horizontal-yellow.svg" alt="Park Assist" class="ftr-logo" width="132" height="52">
-      <nav class="ftr-links label" aria-label="Footer">
-        <a href="/">Home</a><a href="/spaces.html">Parking spaces</a><a href="#how">How it works</a>
-      </nav>
-      <button class="label ftr-top" id="toTop" type="button">Back to top</button>
-    </div>
-    <p class="ftr-note label">No number plate is ever shown on this site · EPCET, Bengaluru</p>
-  </footer>
+  </div>
+</section>
 
-  <div class="progress" aria-hidden="true"><i id="progressBar"></i></div>
+<!-- ================= TEAM ================= -->
+<section class="team wrap" id="team">
+  <p class="kicker reveal">Team Park Assist</p>
+  <h2 class="section-title display reveal">Built by six.</h2>
+  <ul class="team-grid">
+    <li class="reveal">Sayed Afia</li><li class="reveal">SonaLakshmi Bal</li><li class="reveal">Vinyas C</li>
+    <li class="reveal">Narasimha Sai V</li><li class="reveal">Yuga Jignesh Soni</li><li class="reveal">Yogieshwara S</li>
+  </ul>
+  <p class="team-guide reveal">Guided by <b>Rashmi T V</b> · Department of CSE, East Point College of Engineering &amp; Technology · 26IDL18 Innovation and Design Thinking Lab</p>
+</section>
 
-  <script defer src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/gsap@3/dist/ScrollTrigger.min.js"></script>
-  <script defer src="https://unpkg.com/lenis@1/dist/lenis.min.js"></script>
-  <script type="module" src="js/landing.js"></script>
+</main>
+
+<footer class="foot wrap">
+  <span class="display">Park Assist</span>
+  <span class="muted">© 2026 Team Park Assist · EPCET Bengaluru</span>
+</footer>
+
+<script src="js/sound.js"></script>
+<script src="js/landing.js"></script>
 </body>
 </html>

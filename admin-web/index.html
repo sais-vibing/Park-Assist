@@ -1,174 +1,108 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Park Assist Operations</title>
-  <meta name="description" content="The operator console for Park Assist: gate cameras, bay vision, sessions and the review queue.">
-  <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#0E0E0E">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;1,500;1,600&family=Inter+Tight:wght@200;300;400&family=JetBrains+Mono:wght@300;400&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://unpkg.com/lenis@1/dist/lenis.css">
-  <link rel="stylesheet" href="css/landing.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Park Assist Operations</title>
+<meta name="description" content="The staff console for Park Assist: cameras, live slots, parking sessions and the review queue.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#15171b">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800;900&family=IBM+Plex+Mono:wght@500;700&family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/landing.css">
 </head>
 <body>
-  <a class="skip" href="#brief">Skip to content</a>
 
-  <!-- Loader: the gauge counts up, then shrinks into the corner HUD (motion only) -->
-  <div class="loader" id="loader" aria-hidden="true" hidden>
-    <div class="gauge gauge-lg" id="loaderGauge"></div>
-  </div>
-
-  <!-- Fixed chrome: four columns of hairlines, section index, login, HUD -->
-  <div class="cols" aria-hidden="true"><i></i><i></i><i></i></div>
-  <a class="login-fixed mono" href="/login.html">Operator Login <span aria-hidden="true">→</span></a>
-  <nav class="index mono" id="index" aria-label="Sections">
-    <span class="index-bar" id="indexBar" aria-hidden="true"></span>
-    <a href="#brief">Brief</a><a href="#gate">Gate</a><a href="#bays">Bays</a><a href="#review">Review</a><a href="#engine">Engine</a>
+<header class="nav" id="nav">
+  <a href="/" class="nav-logo display" aria-label="Park Assist Operations home"><span class="p-badge">P</span>Park Assist</a>
+  <nav class="nav-links" aria-label="Sections">
+    <a href="#features">Console</a><a href="#how">How it works</a>
   </nav>
-  <div class="hud" id="hud" aria-hidden="true"><div class="gauge" id="hudGauge"></div></div>
+  <div class="nav-right">
+    <span class="chip chip-demo">Staff</span>
+    <a href="/login.html" class="btn btn-amber nav-cta">Operator Login</a>
+  </div>
+</header>
 
-  <main>
-    <!-- HERO -->
-    <section class="hero dark" id="top" aria-labelledby="heroTitle">
-      <div class="feed" id="feed" aria-hidden="true"></div>
-      <div class="hero-grid">
-        <a class="hero-logo" href="/" aria-label="Park Assist Operations home"><img src="assets/logo-icon-yellow.svg" alt="" width="36" height="36"></a>
-        <p class="hero-range thin" aria-hidden="true">(A1—B5)</p>
-        <p class="hero-mods mono">Modules (05)</p>
-        <ul class="hero-list mono">
-          <li><a href="#brief">Brief</a></li><li><a href="#gate">Gate cameras</a></li><li><a href="#bays">Bay vision</a></li><li><a href="#review">Review queue</a></li><li><a href="#engine">Engine</a></li>
-        </ul>
-        <h1 id="heroTitle" class="hero-title">
-          <span class="word-park thin" aria-hidden="true">PARK</span>
-          <span class="word-assist cond" aria-hidden="true">ASSIST</span>
-          <span class="sr">Park Assist Operations</span>
-        </h1>
-        <div class="hero-about">
-          <p class="mono marker">Operations</p>
-          <p class="statement-sm">The control room for camera-read parking at EPCET, Bengaluru.</p>
-          <a class="btn" href="/login.html"><span>Operator Login</span><span aria-hidden="true">→</span></a>
-        </div>
+<main id="top">
+  <section class="hero">
+    <div class="hero-floor" aria-hidden="true"><div class="hero-bays"></div></div>
+    <div class="hero-sweep" aria-hidden="true"></div>
+    <div class="hero-inner wrap">
+      <p class="kicker hero-kicker">Park Assist Operations · EPCET Bengaluru</p>
+      <h1 class="hero-title display" aria-label="Park Assist Operations">
+        <span class="hl">Park</span><span class="hl hl-2">Assist</span>
+      </h1>
+      <p class="hero-sub">The control room for <em>camera-read</em> parking.</p>
+      <div class="hero-ctas">
+        <a href="/login.html" class="btn btn-amber">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          Operator Login
+        </a>
+        <a href="#features" class="btn btn-ghost">What the console does</a>
       </div>
-    </section>
+    </div>
+    <div class="scroll-cue" aria-hidden="true"><span>Scroll</span><i></i></div>
+  </section>
 
-    <!-- BRIEF (light) -->
-    <section class="light brief" id="brief" aria-labelledby="briefTitle">
-      <div class="wipe" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      <div class="pad">
-        <p class="mono marker dark-ink">EPCET · Ground floor · 10 bays</p>
-        <h2 id="briefTitle" class="statement-lg fill-words">Park Assist Operations is where staff watch three cameras, keep ten bays honest and settle every plate the machine refused to guess.</h2>
-        <p class="brief-note mono">Phone or webcam per role · frames to private storage · results back in about a second</p>
-      </div>
-      <div class="outline" id="outline" aria-hidden="true"></div>
-    </section>
+  <section class="features wrap" id="features">
+    <p class="kicker reveal">Inside the console</p>
+    <h2 class="section-title display reveal">Every bay.<br>Every plate.</h2>
+    <div class="feat-grid">
+      <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="16" rx="1"/><rect x="17" y="4" width="4" height="16" rx="1"/></svg></span>
+        <h3>Live slots</h3><p>A1–A5 and B1–B5 update over Supabase Realtime. Tap a slot to override it while testing.</p></div>
+      <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></svg></span>
+        <h3>Three cameras</h3><p>Any phone or webcam becomes the entry camera, the slot monitor or the exit camera.</p></div>
+      <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 12h10"/></svg></span>
+        <h3>Plate recognition</h3><p>Entry opens a session, exit closes it with the exact duration. Times shown in IST.</p></div>
+      <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/></svg></span>
+        <h3>Review queue</h3><p>Unclear plates land here with the crop and raw text. The system never guesses.</p></div>
+      <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><path d="M4 6h6v6H4zM14 12h6v6h-6z"/><path d="M10 9h4v3"/></svg></span>
+        <h3>Slot polygons</h3><p>Auto-Detect the painted lines, or place a 2×5 grid and drag the corners by hand.</p></div>
+      <div class="feat reveal"><span class="feat-ic"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></span>
+        <h3>Honest by design</h3><p>A camera silent for 10 seconds turns every public slot Unknown. Drivers never see plates.</p></div>
+    </div>
+  </section>
 
-    <!-- GATE (dark, parallax band) -->
-    <section class="dark gate" id="gate" aria-labelledby="gateTitle">
-      <div class="band" aria-hidden="true"><div class="band-art" id="gateArt"></div></div>
-      <div class="pad gate-head">
-        <p class="mono marker">Entry · Exit</p>
-        <p class="mono gate-meta">ANPR · PaddleOCR · plate_raw kept untouched</p>
+  <section class="uses" aria-label="Camera roles">
+    <div class="marquee display" aria-hidden="true">
+      <div class="mq-track">
+        <span>Entry camera</span><i>P</i><span>Slot monitoring</span><i>P</i><span>Exit camera</span><i>P</i><span>Review queue</span><i>P</i>
+        <span>Entry camera</span><i>P</i><span>Slot monitoring</span><i>P</i><span>Exit camera</span><i>P</i><span>Review queue</span><i>P</i>
       </div>
-      <h2 id="gateTitle" class="cond italic gate-title">Read at the gate</h2>
-      <div class="gate-copy">
-        <p class="statement-md col-a">The entry camera reads the plate as a car arrives and opens a session with the exact time, stored in UTC and shown in IST.</p>
-        <p class="statement-md col-b">On the way out the plate is matched and the session closes with its duration in whole seconds. A read it cannot trust never becomes a guess.</p>
-      </div>
-    </section>
+    </div>
+    <p class="sr-only">Camera roles: entry camera, slot monitoring, exit camera, and the review queue.</p>
+  </section>
 
-    <!-- BAYS (light) -->
-    <section class="light bays" id="bays" aria-labelledby="baysTitle">
-      <div class="pad bays-head">
-        <h2 id="baysTitle" class="cond bays-title">
-          <span class="bt-line">Bay</span>
-          <span class="bt-echo"><span class="echo e2" aria-hidden="true">Vision</span><span class="echo e1" aria-hidden="true">Vision</span><span class="echo e0">Vision</span></span>
-        </h2>
-        <svg class="bays-arrow" viewBox="0 0 60 30" aria-hidden="true"><path d="M2 15h54M42 3l14 12-14 12"/></svg>
-        <p class="mono marker dark-ink bays-tag">YOLO · overhead · footprint overlap</p>
-      </div>
-      <div class="spec">
-        <div class="spec-left">
-          <div class="spec-block dark">
-            <p class="spec-title">A1—B5<br>( 10 bays )</p>
-          </div>
-          <div class="spec-body">
-            <h3 class="spec-sub">Specifications</h3>
-            <dl class="spec-table mono">
-              <div><dt>Facility</dt><dd>EPCET · Ground floor</dd></div>
-              <div><dt>Layout</dt><dd>2 × 5 facing bays</dd></div>
-              <div><dt>Detector</dt><dd>YOLO, oriented boxes from above</dd></div>
-              <div><dt>Occupancy</dt><dd>Car footprint inside each polygon</dd></div>
-              <div><dt>Polygons</dt><dd>Auto-Detect, or drag by hand</dd></div>
-              <div><dt>Staleness</dt><dd>10 s silent → Unknown</dd></div>
-              <div><dt>Realtime</dt><dd>Slots · heartbeats · sessions · reviews</dd></div>
-              <div><dt>Time</dt><dd>Stored UTC · shown IST</dd></div>
-            </dl>
-          </div>
-        </div>
-        <div class="spec-right dark">
-          <figure class="shot"><div class="shot-art" data-shot="polygons"></div><figcaption class="mono">Slot cam · polygons placed</figcaption></figure>
-          <figure class="shot"><div class="shot-art" data-shot="detect"></div><figcaption class="mono">Auto-Detect · 2 × 5 found</figcaption></figure>
-          <figure class="shot"><div class="shot-art" data-shot="occupancy"></div><figcaption class="mono">Occupancy · A3 taken · B4 free</figcaption></figure>
-        </div>
-      </div>
-    </section>
+  <section class="features wrap" id="how">
+    <p class="kicker reveal">How it works</p>
+    <h2 class="section-title display reveal">One frame<br>a second.</h2>
+    <div class="flow">
+      <div class="flow-node"><b>Phone camera</b><span>Uploads the newest frame per role</span></div><i class="flow-arrow" aria-hidden="true"></i>
+      <div class="flow-node"><b>Python backend</b><span>OpenCV, YOLO and PaddleOCR</span></div><i class="flow-arrow" aria-hidden="true"></i>
+      <div class="flow-node hi"><b>Supabase</b><span>Slots, sessions and reviews in Realtime</span></div><i class="flow-arrow" aria-hidden="true"></i>
+      <div class="flow-node"><b>Console &amp; public map</b><span>Staff here, drivers on the public site</span></div>
+    </div>
+  </section>
 
-    <!-- REVIEW (dark) -->
-    <section class="dark review" id="review" aria-labelledby="reviewTitle">
-      <div class="pad"><p class="mono marker">Review queue</p></div>
-      <div class="flow" id="flow" aria-hidden="true"></div>
-      <div class="review-head">
-        <p class="ghost cond" aria-hidden="true">GUESS</p>
-        <h2 id="reviewTitle" class="cond review-title">Never guess</h2>
-      </div>
-      <div class="review-copy">
-        <p class="statement-md col-b">A blurred plate, an exit with no entry, a second arrival for a car already inside: each one lands in the queue with its crop and the raw text. An operator approves, corrects or resolves it with a note.</p>
-      </div>
-    </section>
+  <section class="cta">
+    <div class="cta-lines" aria-hidden="true"></div>
+    <h2 class="display reveal">Staff only.</h2>
+    <p class="cta-note reveal">Sign in with the operator account you were invited to. Public sign-ups stay closed.</p>
+    <div class="hero-ctas reveal">
+      <a href="/login.html" class="btn btn-amber">Operator Login</a>
+    </div>
+  </section>
+</main>
 
-    <!-- ENGINE (dark) -->
-    <section class="dark engine" id="engine" aria-labelledby="engineTitle">
-      <div class="pad engine-head">
-        <p class="mono marker">FastAPI · YOLO · PaddleOCR · 1 frame / s per role</p>
-        <h2 id="engineTitle" class="cond italic engine-title">Under the bonnet</h2>
-      </div>
-      <div class="blueprint" id="blueprint" aria-hidden="true"></div>
-      <div class="engine-copy">
-        <p class="statement-md col-b">A Python service with FastAPI, OpenCV, Ultralytics YOLO and PaddleOCR reads the newest frame from each camera about once a second and writes the result straight to Supabase.</p>
-        <p class="statement-md col-b">One JPEG per camera role is overwritten in private storage. Nothing queues and nothing old is replayed, so the map is never behind the lot.</p>
-      </div>
-    </section>
+<footer class="foot wrap">
+  <span class="display">Park Assist Operations</span>
+  <span class="muted">© 2026 Team Park Assist · EPCET Bengaluru · times in IST</span>
+</footer>
 
-    <!-- END (light) -->
-    <section class="light end" id="end" aria-labelledby="endTitle">
-      <div class="end-grid">
-        <div class="pixels" aria-label="Map legend">
-          <span><i class="px px-oc"></i><b class="mono">Taken</b></span>
-          <span><i class="px px-av"></i><b class="mono">Free</b></span>
-          <span><i class="px px-un"></i><b class="mono">Unknown</b></span>
-        </div>
-        <a class="end-word cond" id="endTitle" href="/login.html">Sign in<span class="dot">.</span></a>
-        <div class="end-copy">
-          <p class="statement-sm dark-ink">Staff access only. Use the operator account you were invited to; public sign-ups stay closed.</p>
-          <a class="btn btn-dark" href="/login.html"><span>Operator Login</span><span aria-hidden="true">→</span></a>
-        </div>
-      </div>
-      <div class="credits mono">
-        <div><p>Research</p><ul><li>IEEE AREEV 2025 · plate recognition</li><li>IEEE Sensors Letters 2025 · camera-CNN fusion</li><li>Scientific Reports 2026 · campus parking</li><li>GEITS 2026 · smart parking review</li></ul></div>
-        <div><p>Open source</p><ul><li>OpenCV</li><li>Ultralytics YOLO</li><li>PaddleOCR</li><li>FastAPI · Supabase</li></ul></div>
-        <div><p>Site</p><ul><li>Park Assist Operations</li><li>EPCET, Bengaluru</li><li>Times shown in IST</li></ul></div>
-        <div><p>Navigate</p><ul><li><button type="button" id="toTop">Back to the top ↑</button></li><li><a href="/login.html">Operator Login →</a></li></ul></div>
-      </div>
-    </section>
-  </main>
-
-  <script defer src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/gsap@3/dist/ScrollTrigger.min.js"></script>
-  <script defer src="https://unpkg.com/lenis@1/dist/lenis.min.js"></script>
-  <script type="module" src="js/landing.js"></script>
+<script src="js/landing.js"></script>
 </body>
 </html>

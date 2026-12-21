@@ -1,245 +1,230 @@
-// Park Assist landing: procedural art, menu, and scroll choreography.
-// Why the guards: every element is visible by default in the HTML/CSS. Hidden "before" states are only set
-// after GSAP has loaded and the visitor has not asked for reduced motion, so a CDN failure never hides content.
-import { paintDefs, heroLot, epcetLot, stepArt, closeUp, panelArt, driveScene, DRIVE, placeArt, footerStrip } from './lot-art.js';
+/* ===== Park Assist – landing page animations (plain JavaScript, no libraries) ===== */
+document.documentElement.classList.add("js");
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const q = s => document.querySelector(s);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;   // easeInOutQuad
 
-const $ = (s, r = document) => r.querySelector(s);
-const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const gsap = window.gsap;
-const ST = window.ScrollTrigger;
-const motion = Boolean(gsap && ST && !reduced);
-
-// ---------------- Art ----------------
-document.body.insertAdjacentHTML('afterbegin', paintDefs());
-$('#heroArt').innerHTML = heroLot();
-$('#approachArt').innerHTML = epcetLot();
-$$('.step-art').forEach((el) => { el.innerHTML = stepArt(+el.dataset.art); });
-$('#statementArt').innerHTML = closeUp();
-$$('[data-panel-art]').forEach((el) => { el.innerHTML = panelArt(el.dataset.panelArt); });
-$('#driveArt').innerHTML = driveScene();
-$$('[data-place-art]').forEach((el) => { el.innerHTML = placeArt(el.dataset.placeArt); });
-$('#ftrArt').innerHTML = footerStrip();
-// On phones the sticky card is replaced by one picture per step.
-$$('.step').forEach((s) => s.insertAdjacentHTML('afterbegin', `<div class="step-mobile-art" aria-hidden="true">${stepArt(+s.dataset.step)}</div>`));
-
-// ---------------- Text splitting ----------------
-function splitWords(el) {
-  const lines = $$('.line', el);
-  (lines.length ? lines : [el]).forEach((line) => {
-    line.innerHTML = line.textContent.trim().split(/\s+/).map((w) => `<span class="w"><span class="wi">${w}</span></span>`).join(' ');
+// animate a number from a to b and call fn(value) every frame
+function tween(a, b, ms, fn, easing = ease) {
+  return new Promise(res => {
+    const t0 = performance.now();
+    (function frame(now) {
+      const t = clamp((now - t0) / ms);
+      fn(a + (b - a) * easing(t));
+      t < 1 ? requestAnimationFrame(frame) : res();
+    })(t0);
   });
 }
-function splitChars(el) {
-  // A hidden plain-text copy keeps the heading readable to assistive tech; the letters are decoration.
-  const text = el.textContent.trim();
-  el.innerHTML = `<span class="sr">${text}</span>` + text.split(/\s+/).map((w) =>
-    `<span class="wd" aria-hidden="true">${[...w].map((c) => `<span class="ch">${c}</span>`).join('')}</span>`).join(' ');
-}
-$$('.split-words').forEach(splitWords);
-$$('.fill-chars').forEach(splitChars);
-// Button labels: each letter carries a copy of itself below, revealed on hover (CSS).
-$$('.btn-label').forEach((b) => {
-  const t = b.textContent;
-  // A hidden plain-text copy keeps the link's accessible name; the rolling letters are decoration.
-  b.innerHTML = `<span class="sr">${t}</span>` + [...t].map((c, i) => `<span class="ch" aria-hidden="true" data-c="${c === ' ' ? ' ' : c}" style="--i:${i}">${c === ' ' ? ' ' : c}</span>`).join('');
-});
 
-// ---------------- Steps: show the picture for the step in view ----------------
-const arts = $$('.step-art');
-const stepIO = new IntersectionObserver((entries) => entries.forEach((e) => {
-  if (!e.isIntersecting) return;
-  const i = +e.target.dataset.step;
-  arts.forEach((a, k) => a.classList.toggle('is-on', k === i));
-}), { rootMargin: '-45% 0px -45% 0px' });
-$$('.step').forEach((s) => stepIO.observe(s));
+/* ---------- 1. Loader: unlock, doors, headlights, engine, horn, drive away ----------
+   Why the class is added here and not in the HTML: if this script ever fails to load, the page must not stay
+   locked behind the loader. Reduced motion skips the loader entirely. */
+(function loader() {
+  if (reduced) {
+    q("#loader").remove();
+    document.body.classList.add("ready");
+    return;
+  }
+  document.body.classList.add("is-loading");
+  const fill = q("#ldFill"), pct = q("#ldPct"), status = q("#ldStatus");
+  const startBtn = q("#startBtn"), skipBtn = q("#skipBtn");
+  const setPct = v => { fill.style.width = v + "%"; pct.textContent = Math.round(v) + "%"; };
+  let loaded = document.readyState === "complete";
+  addEventListener("load", () => { loaded = true; });
 
-// ---------------- Drive scene geometry ----------------
-const dcar = $('#dcar');
-const beams = $('[data-beams]', dcar);
-const L1 = DRIVE.startY - DRIVE.turnY, L2 = (Math.PI / 2) * DRIVE.R, L3 = DRIVE.bayX - (DRIVE.laneX + DRIVE.R);
-// p: 0 = below the frame, 1 = parked in B3. Straight up the lane, a quarter turn right, then into the bay.
-function setCar(p) {
-  const d = p * (L1 + L2 + L3);
-  let x, y, r;
-  if (d <= L1) { x = DRIVE.laneX; y = DRIVE.startY - d; r = 0; }
-  else if (d <= L1 + L2) {
-    const t = (d - L1) / DRIVE.R;
-    x = DRIVE.laneX + DRIVE.R - DRIVE.R * Math.cos(t); y = DRIVE.turnY - DRIVE.R * Math.sin(t); r = (t * 180) / Math.PI;
-  } else { x = DRIVE.laneX + DRIVE.R + (d - L1 - L2); y = DRIVE.turnY - DRIVE.R; r = 90; }
-  dcar.setAttribute('transform', `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${r.toFixed(1)})`);
-  beams.style.opacity = String(p > 0.96 ? Math.max(0, (1 - p) * 25) : 1);
-}
+  (async () => {
+    await tween(0, 92, 1600, setPct, t => 1 - Math.pow(1 - t, 2));
+    while (!loaded) await sleep(100);
+    await tween(92, 100, 300, setPct);
+    status.textContent = "Ready. Tap the key to unlock.";
+    startBtn.disabled = skipBtn.disabled = false;
+    startBtn.classList.add("pop");
+    startBtn.focus();
+  })();
 
-// ---------------- Menu ----------------
-let lenis = null;
-const navBtn = $('#navOpen');
-const menu = $('#menu');
-const navText = $('.hdr-menu-text');
-function setMenu(open) {
-  navBtn.setAttribute('aria-expanded', String(open));
-  navText.textContent = open ? navText.dataset.close : navText.dataset.open;
-  menu.hidden = !open;
-  document.body.classList.toggle('menu-open', open);
-  document.body.style.overflow = open ? 'hidden' : '';
-  if (lenis) open ? lenis.stop() : lenis.start();
-  if (open) $('a', menu).focus();
-}
-navBtn.addEventListener('click', () => setMenu(menu.hidden));
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setMenu(false); navBtn.focus(); } });
-
-// In-page links go through Lenis when it runs, so the smooth scroll and the pins stay in sync.
-function goTo(target) {
-  if (lenis) lenis.scrollTo(target, { offset: 0, duration: 1.4 });
-  else (target === 0 ? scrollTo({ top: 0 }) : target.scrollIntoView());
-}
-document.addEventListener('click', (e) => {
-  const a = e.target.closest('a[href^="#"]');
-  if (!a) return;
-  const el = $(a.getAttribute('href'));
-  if (!el) return;
-  e.preventDefault();
-  if (!menu.hidden) setMenu(false);
-  goTo(el);
-});
-$('#toTop').addEventListener('click', () => goTo(0));
-
-// ---------------- Without motion: final states, simple progress bar ----------------
-const bar = $('#progressBar');
-if (!motion) {
-  setCar(1);
-  const onScroll = () => {
-    const max = document.documentElement.scrollHeight - innerHeight;
-    bar.style.transform = `scaleX(${max > 0 ? scrollY / max : 0})`;
+  const doorL = q("#doorL"), doorR = q("#doorR"), ind = q(".indicator"), car = q("#ldCar");
+  const setDoors = a => {
+    doorL.setAttribute("transform", `rotate(${-a} 24 -45)`);
+    doorR.setAttribute("transform", `rotate(${a} 24 45)`);
   };
-  addEventListener('scroll', onScroll, { passive: true });
-  onScroll();
-} else {
-  runMotion();
+  const lights = v => {
+    q("#glowL").setAttribute("opacity", v); q("#glowR").setAttribute("opacity", v);
+    q("#beams").setAttribute("opacity", v);
+  };
+
+  async function run(withSound) {
+    startBtn.disabled = skipBtn.disabled = true;
+    const S = withSound ? Sound : new Proxy({}, { get: () => () => {} });
+    const k = withSound ? 1 : .6;                  // silent entry runs a bit faster
+    // 1. key fob: chirp chirp + indicators blink twice
+    status.textContent = "Unlocked"; S.unlock();
+    for (let i = 0; i < 2; i++) { ind.setAttribute("opacity", 1); await sleep(110 * k); ind.setAttribute("opacity", 0); await sleep(110 * k); }
+    await sleep(150 * k);
+    // 2. doors swing open, then shut
+    status.textContent = "Doors open"; S.doorOpen();
+    await tween(0, 58, 420 * k, setDoors, t => 1 - Math.pow(1 - t, 3));
+    await sleep(380 * k);
+    await tween(58, 0, 200 * k, setDoors, t => t * t * t);
+    S.doorClose();
+    await sleep(250 * k);
+    // 3. engine starts, headlights flicker on
+    status.textContent = "Engine on"; S.engine(); car.classList.add("idle");
+    lights(1); await sleep(90); lights(0); await sleep(90); lights(1);
+    await sleep(650 * k);
+    // 4. horn
+    status.textContent = "Beep beep! Let's park."; S.horn();
+    await sleep(700 * k);
+    // 5. drive away and open the website
+    S.whoosh(); car.classList.remove("idle"); car.classList.add("go");
+    document.querySelectorAll(".ld-bay, .ld-bottom, .ld-brand").forEach(e => e.classList.add("fade"));
+    await sleep(750);
+    q("#loader").classList.add("gone");
+    document.body.classList.remove("is-loading");
+    document.body.classList.add("ready");
+    await sleep(900);
+    q("#loader").remove();
+  }
+  startBtn.addEventListener("click", () => run(Sound.on));
+  skipBtn.addEventListener("click", () => run(false));
+})();
+
+/* ---------- 2. Nav + hero parallax ---------- */
+const nav = q("#nav"), heroInner = q(".hero-inner");
+function onScrollBasics() {
+  nav.classList.toggle("solid", scrollY > 40);
+  if (!reduced) {
+    const p = clamp(scrollY / innerHeight);
+    heroInner.style.transform = `translateY(${-p * 30}vh)`;
+    heroInner.style.opacity = 1 - p * 1.1;
+  }
 }
 
-function runMotion() {
-  gsap.registerPlugin(ST);
-  // Pinned scenes are measured from the top; a restored mid-page position would start them half-played.
-  history.scrollRestoration = 'manual';
-  scrollTo(0, 0);
-
-  // Lenis + ScrollTrigger on one RAF (GSAP's ticker drives Lenis).
-  lenis = new window.Lenis({ lerp: 0.09, smoothWheel: true });
-  lenis.on('scroll', ST.update);
-  gsap.ticker.add((time) => lenis.raf(time * 1000));
-  gsap.ticker.lagSmoothing(0);
-
-  // Header slides away while scrolling down, returns on the way up.
-  const hdr = $('#hdr');
-  lenis.on('scroll', ({ scroll, direction }) => {
-    hdr.classList.toggle('is-hidden', scroll > 140 && direction === 1 && menu.hidden);
-  });
-  ST.create({ start: 0, end: 'max', onUpdate: (s) => { bar.style.transform = `scaleX(${s.progress.toFixed(4)})`; } });
-
-  // ---- Intro (once per session) then the hero words arrive ----
-  const heroWords = $$('#heroTitle .wi');
-  const heroRest = $$('.hero-sub, .hero-copy .btn');
-  gsap.set(heroWords, { yPercent: 110, opacity: 0, filter: 'blur(10px)' });
-  gsap.set(heroRest, { opacity: 0, y: 16 });
-  const enterHero = () => gsap.timeline()
-    .to(heroWords, { yPercent: 0, opacity: 1, filter: 'blur(0px)', duration: 1.3, ease: 'expo.out', stagger: 0.06 })
-    .to(heroRest, { opacity: 1, y: 0, duration: 1, ease: 'expo.out', stagger: 0.08 }, '-=0.9');
-  const intro = $('#intro');
-  if (!sessionStorage.getItem('pa-intro')) {
-    sessionStorage.setItem('pa-intro', '1');
-    intro.hidden = false;
-    const line = $('.intro-line', intro);
-    line.innerHTML = line.textContent.trim().split(/\s+/).map((w) => `<span class="w">${w}</span>`).join(' ');
-    const ws = $$('.w', line);
-    lenis.stop();
-    gsap.timeline({ onComplete: () => { intro.remove(); lenis.start(); } })
-      .from(ws, { opacity: 0, duration: 0.5, ease: 'power2.out', stagger: 0.02 })
-      .to(ws, { opacity: 0, filter: 'blur(8px)', duration: 0.45, ease: 'power2.in', stagger: { each: 0.02, from: 'random' } }, '+=0.35')
-      .to(intro, { opacity: 0, duration: 0.5, ease: 'power2.out' }, '-=0.25')
-      .add(enterHero(), '-=0.5');
-  } else {
-    intro.remove();
-    enterHero();
-  }
-
-  // ---- Hero: pin, dolly into the free bay, words blur away ----
-  const heroArt = $('#heroArt');
-  const target = $('[data-target]', heroArt);
-  function bayOrigin() {
-    const keep = heroArt.style.transform;
-    heroArt.style.transform = 'none';
-    const a = heroArt.getBoundingClientRect(), t = target.getBoundingClientRect();
-    heroArt.style.transform = keep;
-    return `${t.left - a.left + t.width / 2}px ${t.top - a.top + t.height / 2}px`;
-  }
-  gsap.timeline({
-    scrollTrigger: { trigger: '#hero', start: 'top top', end: '+=110%', pin: true, scrub: 1, invalidateOnRefresh: true },
-  })
-    .fromTo(heroArt, { scale: 1, transformOrigin: bayOrigin }, { scale: 2.6, transformOrigin: bayOrigin, ease: 'power2.in' }, 0)
-    .to($$('#heroTitle .w'), { opacity: 0, filter: 'blur(14px)', yPercent: -30, stagger: 0.04, ease: 'power1.in', duration: 0.5 }, 0)
-    // Fade the wrappers, not the elements the entrance animates, so the two tweens never fight.
-    .to('.hero-copy', { opacity: 0, duration: 0.35 }, 0.25)
-    .to('.hero-foot', { opacity: 0, duration: 0.2 }, 0)
-    .to('.hero-shade', { opacity: 0.35, duration: 0.6 }, 0)
-    .to(heroArt, { opacity: 0, duration: 0.35, ease: 'power1.in' }, 0.65);
-
-  // ---- Approach: words rise, then the card opens to full bleed ----
-  const leadWords = $$('.approach-lead .wi');
-  gsap.from(leadWords, {
-    yPercent: 110, opacity: 0, filter: 'blur(8px)', duration: 1.2, ease: 'expo.out', stagger: 0.05,
-    scrollTrigger: { trigger: '.approach-lead', start: 'top 78%' },
-  });
-  gsap.timeline({ scrollTrigger: { trigger: '#approachCard', start: 'top bottom', end: 'top top', scrub: 1 } })
-    .fromTo('#approachCard', { clipPath: 'inset(16% 22% 16% 22%)' }, { clipPath: 'inset(0% 0% 0% 0%)', ease: 'none' }, 0)
-    .fromTo('#approachArt', { scale: 1.3 }, { scale: 1, ease: 'none' }, 0);
-  gsap.from('.facts li', {
-    opacity: 0, y: 24, duration: 1, ease: 'expo.out', stagger: 0.07,
-    scrollTrigger: { trigger: '.facts', start: 'top 88%' },
-  });
-
-  // ---- Statement: characters fill from dim to ink, a yellow edge leading ----
-  const fill = (chars, trigger, start, end) => gsap.timeline({ scrollTrigger: { trigger, start, end, scrub: 1 } })
-    .fromTo(chars, { color: 'rgba(242,241,237,.18)' }, { color: '#FFEC00', stagger: 0.02, duration: 0.05, ease: 'none' }, 0)
-    .to(chars, { color: '#F2F1ED', stagger: 0.02, duration: 0.05, ease: 'none' }, 0.08);
-  fill($$('.statement .ch'), '.statement', 'top 75%', 'center 40%');
-
-  // ---- Copy blocks ease up as they enter (steps, panels, places) ----
-  $$('.step, .panel-copy, .place-copy').forEach((el) => {
-    gsap.from(el.children, {
-      opacity: 0, y: 30, duration: 1.1, ease: 'expo.out', stagger: 0.07,
-      scrollTrigger: { trigger: el, start: 'top 70%' },
-    });
-  });
-
-  // ---- Signature: the car drives the lane and parks; "Circling" drains away; "stops here." arrives ----
-  const driveChars = $$('.drive-word .ch');
-  const dlabel = $('[data-dlabel]');
-  const dbay = $('[data-dbay]');
-  const dglow = $('[data-dglow]');
-  gsap.set('.drive-end', { opacity: 0, y: 40, filter: 'blur(12px)' });
-  gsap.set('.drive-note', { opacity: 0 });
-  gsap.set([dbay, dglow], { opacity: 0.25 });
-  const car = { p: 0 };
-  setCar(0);
-  gsap.timeline({
-    scrollTrigger: { trigger: '#drive', start: 'top top', end: () => `+=${innerHeight * 2.4}`, pin: '.drive-stage', scrub: 1, invalidateOnRefresh: true },
-  })
-    .to(car, { p: 1, duration: 1, ease: 'power1.inOut', onUpdate: () => setCar(car.p) }, 0)
-    .to(driveChars, { color: 'rgba(242,241,237,.1)', stagger: 0.04, duration: 0.12, ease: 'none' }, 0.15)
-    .to([dbay, dglow], { opacity: 1, duration: 0.15 }, 0.85)
-    .to(dlabel, { attr: { 'font-size': 24 }, duration: 0.1 }, 0.9)
-    .to('.drive-end', { opacity: 1, y: 0, filter: 'blur(0px)', duration: 0.2, ease: 'power2.out' }, 0.88)
-    .to('.drive-note', { opacity: 1, duration: 0.12 }, 0.98)
-    .to({}, { duration: 0.15 });
-
-  // ---- Footer title ----
-  gsap.from('.ftr-title .line', {
-    yPercent: 60, opacity: 0, filter: 'blur(10px)', duration: 1.3, ease: 'expo.out', stagger: 0.1,
-    scrollTrigger: { trigger: '.ftr', start: 'top 60%' },
-  });
-  gsap.fromTo('#ftrArt', { yPercent: 18 }, { yPercent: 0, ease: 'none', scrollTrigger: { trigger: '.ftr', start: 'top bottom', end: 'bottom bottom', scrub: true } });
-
-  // Fonts change line lengths; re-measure pins once they are in.
-  document.fonts?.ready.then(() => ST.refresh());
+/* ---------- 3. Story: draw the parking lot ---------- */
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  parent.appendChild(e); return e;
 }
+function parkedCar(parent, cx, cy, color, up) {
+  const g = el("g", { transform: `translate(${cx} ${cy}) rotate(${up ? -90 : 90}) scale(.55)` }, parent);
+  el("rect", { x: -100, y: -44, width: 200, height: 88, rx: 30, fill: color, stroke: "#15171b", "stroke-width": 2 }, g);
+  el("path", { d: "M30 -38 L60 -30 Q72 0 60 30 L30 38 Z", fill: "#1e2a38" }, g);
+  el("rect", { x: -50, y: -36, width: 80, height: 72, rx: 14, fill: "#000", opacity: .15 }, g);
+  el("path", { d: "M-50 -36 L-74 -30 Q-82 0 -74 30 L-50 36 Z", fill: "#1e2a38" }, g);
+}
+const baysA = q("#baysA"), baysB = q("#baysB");
+// Illustration only: EPCET has five bays per row (A1–A5, B1–B5). A2 and A5 start taken.
+const startFree = { A1: 1, A3: 1, A4: 1 };
+for (let i = 0; i < 5; i++) {
+  const x = 330 + i * 130, code = "A" + (i + 1);
+  el("rect", { id: "tint" + code, x: x + 6, y: 66, width: 118, height: 228, rx: 6, fill: startFree[code] ? "#22c27a" : "#ef4b52", opacity: .22 }, baysA);
+  el("text", { x: x + 65, y: 282, "text-anchor": "middle", class: "bay-label" }, baysA).textContent = code;
+  if (!startFree[code]) parkedCar(baysA, x + 65, 170, code === "A2" ? "#d9dde3" : "#3e7bd6", true);
+  const cols = { 0: "#7a5af8", 1: "#d9dde3", 3: "#22b8cf", 4: "#c27ba0" };
+  if (cols[i]) parkedCar(baysB, x + 65, 600, cols[i], false);
+  el("text", { x: x + 65, y: 492, "text-anchor": "middle", class: "bay-label" }, baysB).textContent = "B" + (i + 1);
+}
+for (let i = 0; i <= 5; i++) {
+  el("line", { x1: 330 + i * 130, y1: 60, x2: 330 + i * 130, y2: 300, stroke: "#f2f0e9", "stroke-width": 5, "stroke-linecap": "round", opacity: .75 }, baysA);
+  el("line", { x1: 330 + i * 130, y1: 460, x2: 330 + i * 130, y2: 720, stroke: "#f2f0e9", "stroke-width": 5, "stroke-linecap": "round", opacity: .75 }, baysB);
+}
+const phGrid = q("#phGrid");
+["A1", "A2", "A3", "A4", "A5"].forEach(c => {
+  const d = document.createElement("div");
+  d.className = "ph-slot" + (startFree[c] ? "" : " busy") + (c === "A1" ? " rec" : "");
+  d.id = "ph" + c; d.textContent = c; phGrid.appendChild(d);
+});
+
+/* ---------- 4. Story: scroll position -> scene ----------
+   The scene runs on a 0..5 time line:
+   0-1 arrive · 1-1.75 scan plate · 1.75-2.1 barrier up · 2.1-2.5 phone (QR) · 3-4.3 drive to A3 · 4.3 A3 occupied */
+const story = q(".story"), car = q("#storyCar");
+const path1 = q("#path1"), path2 = q("#path2");
+const L1 = path1.getTotalLength(), L2 = path2.getTotalLength();
+const steps = [...document.querySelectorAll(".step")];
+const stepAt = [0, 1, 2.1, 3.0, 4.3];
+const PLATE = "KA 01 AB 1234";
+const entryTime = new Date().toTimeString().slice(0, 5);
+let parkedShown = false, lastT = -1;
+
+function placeCar(path, len, f) {
+  const l = clamp(f) * len, p = path.getPointAtLength(l);
+  const a = path.getPointAtLength(Math.max(0, l - 1)), b = path.getPointAtLength(Math.min(len, l + 1));
+  const ang = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+  car.setAttribute("transform", `translate(${p.x} ${p.y}) rotate(${ang})`);
+}
+function renderStory() {
+  const total = story.offsetHeight - innerHeight;
+  const p = clamp((scrollY - story.offsetTop) / total);
+  const T = p * 5;
+  if (Math.abs(T - lastT) < .001) return;
+  q("#storyBar").style.width = p * 100 + "%";
+
+  // car
+  if (T < 3) placeCar(path1, L1, T);
+  else placeCar(path2, L2, ease(clamp((T - 3) / 1.3)));
+
+  // scanning
+  const scanning = T >= 1 && T < 1.75;
+  q("#scanBeam").setAttribute("opacity", scanning ? .3 : 0);
+  q("#scanLine").setAttribute("opacity", scanning ? 1 : 0);
+  q("#scanLine").setAttribute("y", 548 + 52 * Math.abs(Math.sin((T - 1) * Math.PI * 4)));
+  q("#camLed").setAttribute("fill", T >= 1.6 ? "#22c27a" : "#ef4b52");
+
+  // plate readout
+  const ro = q("#readout"), meta = q("#readoutMeta");
+  ro.style.opacity = clamp((T - 1) / .2);
+  const n = Math.round(clamp((T - 1.05) / .5) * PLATE.length);
+  q("#plateText").textContent = PLATE.slice(0, n) || " ";
+  const parked = T >= 4.3;
+  meta.textContent = parked ? "✓ Parked in A3" : T >= 1.6 ? "✓ Saved · entry " + entryTime : "Reading plate…";
+  meta.classList.toggle("ok", T >= 1.6);
+
+  // barrier
+  let ang = 0;
+  if (T >= 1.75 && T < 2.1) ang = -78 * ease((T - 1.75) / .35);
+  else if (T >= 2.1 && T < 3.4) ang = -78;
+  else if (T >= 3.4 && T < 3.7) ang = -78 * (1 - ease((T - 3.4) / .3));
+  q("#barrier").setAttribute("transform", `rotate(${ang} 47 543)`);
+
+  // phone (driver scanned the QR)
+  const ph = clamp((T - 2.1) / .4);
+  const phone = q("#phone");
+  phone.style.opacity = ph;
+  phone.style.setProperty("--shift", (1 - ease(ph)) * 40 + "px");
+
+  // A3 becomes occupied
+  q("#tintA3").setAttribute("fill", parked ? "#ef4b52" : "#22c27a");
+  q("#phA3").classList.toggle("busy", parked);
+  q("#phFree").textContent = parked ? "2" : "3";
+  q("#phHint").innerHTML = parked ? `<b>${PLATE}</b> → A3 · occupied` : "Nearest free slot: <b>A1</b>";
+  if (parked && !parkedShown && T > lastT) { parkedShown = true; Sound.ping(); }
+  if (!parked) parkedShown = false;
+
+  // captions
+  let active = 0; stepAt.forEach((s, i) => { if (T >= s - .05) active = i; });
+  steps.forEach((s, i) => s.classList.toggle("active", i === active));
+  lastT = T;
+}
+
+/* ---------- 5. Reveal on scroll ---------- */
+const io = new IntersectionObserver(entries => entries.forEach(e => {
+  if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
+}), { rootMargin: "0px 0px -10% 0px" });
+document.querySelectorAll(".reveal").forEach((r, i) => { r.style.transitionDelay = (i % 3) * 70 + "ms"; io.observe(r); });
+
+let ticking = false;
+function onScroll() {
+  if (ticking) return;
+  ticking = true;
+  requestAnimationFrame(() => { onScrollBasics(); renderStory(); ticking = false; });
+}
+addEventListener("scroll", onScroll, { passive: true });
+addEventListener("resize", () => { lastT = -1; onScroll(); });
+onScrollBasics(); renderStory();
+
+// small click sound on buttons and cards
+document.querySelectorAll(".btn, .feat").forEach(b => b.addEventListener("pointerdown", () => Sound.click()));

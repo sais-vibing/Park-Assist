@@ -1,37 +1,37 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Operator Login · Park Assist</title>
-  <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#0E1015">
-  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600&family=Inter+Tight:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/app.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#15171b">
+<title>Operator Login · Park Assist</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800;900&family=IBM+Plex+Mono:wght@500;700&family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/app.css">
 </head>
-<body class="login-page">
-  <main class="login-wrap">
-    <a href="/" class="login-logo" aria-label="Park Assist Operations home"><img src="assets/logo-horizontal-yellow.svg" alt="Park Assist" width="150" height="59"></a>
-    <form class="login-card" id="loginForm" novalidate onsubmit="event.preventDefault()">
-      <h1>Operator Login</h1>
-      <p class="muted">Staff only. Use the account you were invited with.</p>
-      <label class="field">
-        <span>Email</span>
-        <input id="email" type="email" autocomplete="username" required inputmode="email" placeholder="you@college.edu">
-      </label>
-      <label class="field">
-        <span>Password</span>
-        <input id="password" type="password" autocomplete="current-password" required minlength="6" placeholder="••••••••">
-      </label>
-      <p class="form-msg" id="msg" role="alert" hidden></p>
-      <button class="btn-yellow wide" id="submit" type="submit">Sign in</button>
-      <button class="btn-ghost wide" id="previewBtn" type="button" hidden>Open local UI preview (sample data)</button>
-    </form>
-    <a class="muted back" href="/">← Back to Park Assist Operations</a>
-  </main>
-  <script type="module" src="js/login.js"></script>
+<body>
+<header class="topbar">
+  <a class="brand" href="/" aria-label="Park Assist Operations home"><span class="p-badge">P</span>Park Assist</a>
+  <span class="chip chip-demo">Staff</span>
+  <span class="spacer"></span>
+</header>
+
+<main class="app">
+  <form class="card login" id="loginForm" novalidate onsubmit="event.preventDefault()">
+    <h1 class="v-title" style="font-size:40px">Operator login</h1>
+    <p class="v-sub" style="margin-top:-6px">Staff only. Use the account you were invited with.</p>
+    <label class="field">Email<input class="input" id="email" type="email" autocomplete="username" required inputmode="email" placeholder="you@college.edu"></label>
+    <label class="field">Password<input class="input" id="password" type="password" autocomplete="current-password" required minlength="6" placeholder="••••••••"></label>
+    <p class="form-msg" id="msg" role="alert" hidden></p>
+    <button class="btn btn-amber" id="submit" type="submit" style="justify-self:start">Sign in</button>
+    <button class="btn btn-ghost" id="previewBtn" type="button" hidden style="justify-self:start">Open local UI preview (sample data)</button>
+  </form>
+  <p class="login-back"><a class="muted" href="/">← Back to Park Assist Operations</a></p>
+</main>
+<script type="module" src="js/login.js"></script>
 </body>
 </html>
