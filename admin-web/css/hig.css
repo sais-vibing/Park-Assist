@@ -1,0 +1,233 @@
+/* ===== Park Assist · HIG layer (admin-web) =====
+   Apple-style layout and craft on top of the teammate design system: an 8pt spacing rhythm, hairline
+   borders, translucent chrome with a solid fallback, size-specific type, tabular numbers, no-wrap controls,
+   and balanced bento proportions. Loaded after style.css / app.css / landing.css; nothing here changes ids. */
+
+:root {
+  --amber: #FFEC00;            /* brand accent */
+  --amber-2: #FFF200;
+  --s1: 8px; --s2: 16px; --s3: 24px; --s4: 32px; --s5: 40px; --s6: 48px; --s8: 64px;
+  --hair: rgba(242, 240, 233, .08);
+  --hair-2: rgba(242, 240, 233, .14);
+  --surface: #191c21;
+  --surface-3: #2a2e35;
+  --r-card: 20px;
+  --glow: 0 10px 28px -14px rgba(255, 236, 0, .55);
+}
+
+/* ---------- Type and numbers ---------- */
+h1, h2, h3, .v-title, .section-title, .panel-title { text-wrap: balance; }
+p { text-wrap: pretty; }
+.counter b, .queue-sum b, .cam-stats dd, table.sessions td, .chip, .updated, .tab-badge, .ocr, .adm-slot b, .card-meta { font-variant-numeric: tabular-nums; }
+.kicker { letter-spacing: .18em; }
+
+/* ---------- Controls: 44px targets, never wrap, instant press feedback ---------- */
+.btn { white-space: nowrap; min-height: 44px; justify-content: center; }
+.btn:active { transform: scale(.97); transition-duration: .1s; }
+.btn-amber { box-shadow: var(--glow); }
+.btn-amber:hover { box-shadow: 0 14px 32px -14px rgba(255, 236, 0, .7); }
+.chip { white-space: nowrap; }
+.input { min-height: 44px; }
+.input:focus, .input:focus-visible { outline: none; border-color: var(--amber); box-shadow: 0 0 0 3px rgba(255, 236, 0, .16); }
+
+/* ---------- Surfaces: one card material, hairline edge, faint top light ---------- */
+.card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .025), rgba(255, 255, 255, 0) 40%), var(--asphalt-2);
+  border: 1px solid var(--hair); border-radius: var(--r-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .035);
+}
+
+/* ---------- Chrome: translucent bars over scrolling content ---------- */
+.topbar { background: rgba(21, 23, 27, .72); -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%); border-bottom: 1px solid var(--hair); min-height: 64px; }
+.tabbar {
+  background: rgba(29, 32, 38, .78); -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid var(--hair-2); box-shadow: 0 20px 40px -16px #000, inset 0 1px 0 rgba(255, 255, 255, .06);
+}
+.tab { min-height: 48px; }
+.tab:active { transform: scale(.96); }
+.nav.solid { background: rgba(21, 23, 27, .72); -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%); border-bottom: 1px solid var(--hair); }
+@media (prefers-reduced-transparency: reduce) {
+  .topbar, .tabbar, .nav.solid { -webkit-backdrop-filter: none; backdrop-filter: none; background: #15171b; }
+}
+
+/* ================= Console layout ================= */
+.dash-page main.app { width: min(1120px, 100% - 48px); padding-top: var(--s4); }
+.v-head { margin-bottom: var(--s3); align-items: flex-end; gap: var(--s2); }
+.v-head .kicker { margin-bottom: var(--s1); }
+.lot-msg { margin-bottom: var(--s2); }
+
+/* KPIs: label on top, value below, equal heights */
+.stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
+.stats .counter { display: flex; flex-direction: column; justify-content: space-between; gap: var(--s2); padding: var(--s2) var(--s3) var(--s3); min-height: 128px; }
+.stats .counter span { font-size: 12px; letter-spacing: .1em; }
+.stats .counter b { font-size: clamp(44px, 4.4vw, 60px); line-height: .9; }
+
+/* Bento: Slots + Review queue, then Cameras + Entrance QR. Rows stretch, so no dead voids. */
+.bento { display: grid; gap: var(--s2); grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-areas: "slots slots queue" "cams qr qr"; align-items: stretch; }
+.bento-slots { grid-area: slots; } .bento-queue { grid-area: queue; } .bento-cams { grid-area: cams; } .bento-qr { grid-area: qr; }
+.bento > .card { display: flex; flex-direction: column; padding: var(--s3); min-width: 0; }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); margin-bottom: 6px; }
+.card-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.panel-title { margin: 0; font-size: 24px; line-height: 1.1; }
+.panel-sub { margin: 0 0 var(--s2); }
+.card-action { margin-top: auto; align-self: flex-start; }
+
+/* Slots: two clean rows of five (A1–A5, B1–B5) */
+.adm-slots { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s1); }
+.adm-slot { padding: 12px; min-height: 76px; border-radius: 14px; border-width: 1px; align-content: space-between; }
+.adm-slot b { font-size: 24px; }
+.adm-slot .st-short { display: none; }
+.slot-menu { margin-top: var(--s2); padding: 12px var(--s2); border: 1px solid var(--hair); background: var(--surface); }
+.sm-code { font-size: 24px; margin-right: 4px; }
+
+.queue-sum { margin: 0 0 var(--s3); }
+.queue-sum b { font-size: 76px; }
+
+.cam-list { display: grid; margin-bottom: var(--s3); }
+.cam-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); padding: 12px 0; border-top: 1px solid var(--hair); }
+.cam-row:last-child { border-bottom: 1px solid var(--hair); }
+.cam-name { display: grid; font-weight: 700; font-size: 15px; line-height: 1.25; }
+.cam-name small { font-family: var(--mono); font-size: 11px; color: var(--muted); font-weight: 500; text-transform: lowercase; }
+
+/* Entrance QR: left-aligned text column, QR frame on the right */
+.bento .bento-qr { display: flex; flex-direction: row; align-items: stretch; gap: var(--s3); text-align: left; }
+.qr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.qr-field { width: 100%; margin-bottom: var(--s1); }
+.qr-url { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal; text-align: left; margin-bottom: 4px; }
+.qr-url:empty, .warn-note:empty { display: none; }
+.warn-note { text-align: left; }
+.qr-actions { display: flex; gap: var(--s1); margin-top: auto; padding-top: var(--s2); }
+.qr-frame { flex: none; width: 184px; aspect-ratio: 1; align-self: center; border-radius: 16px; display: grid; place-items: center; background: var(--surface); border: 1px dashed var(--hair-2); overflow: hidden; }
+.qr-frame.has-qr { background: #fff; border: 0; padding: 10px; }
+.qr-frame canvas, .qr-box .qr-frame canvas { width: 100%; height: 100%; padding: 0; border-radius: 0; background: #fff; }
+.qr-frame.has-qr .qr-placeholder { display: none; }
+.qr-placeholder { font-family: var(--display); font-weight: 900; font-size: 40px; color: var(--muted); opacity: .35; letter-spacing: .1em; }
+
+/* ---------- Log ---------- */
+.log-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s2); }
+.filters.seg { display: inline-flex; flex-wrap: nowrap; gap: 2px; padding: 3px; margin: 0; border-radius: 12px; background: var(--surface); border: 1px solid var(--hair); }
+.filters.seg button { border: 0; border-radius: 9px; padding: 8px 16px; min-height: 36px; font-size: 13px; color: #c9cdd3; white-space: nowrap; transition: background-color .2s, color .2s; }
+.filters.seg button:hover:not(.on) { background: rgba(255, 255, 255, .04); color: var(--text); }
+.filters.seg button.on { background: var(--amber); color: #15171b; }
+.search-box { position: relative; flex: 0 1 300px; margin-left: auto; }
+.search-box svg { position: absolute; left: 14px; top: 50%; translate: 0 -50%; width: 18px; height: 18px; color: var(--muted); pointer-events: none; }
+.search-box .log-search { width: 100%; margin: 0; padding: 10px 14px 10px 42px; font-size: 14px; }
+.log-tools .card-meta { order: 3; flex: 1 0 100%; }
+.log-card { padding: 0; overflow: hidden; }
+.log-card .table-wrap { overflow-x: auto; }
+table.sessions th { padding: 14px var(--s3); background: var(--surface); border-bottom: 1px solid var(--hair); }
+table.sessions td { padding: 14px var(--s3); border-bottom: 1px solid var(--hair); vertical-align: middle; }
+table.sessions tr:last-child td { border-bottom: 0; }
+table.sessions th:last-child, table.sessions td:last-child { text-align: right; }
+table.sessions td[colspan] { text-align: center !important; padding: var(--s6) var(--s3); white-space: normal; }
+
+/* ---------- Review ---------- */
+.review-grid { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--s2); }
+.review-card .crop { aspect-ratio: 3 / 1; background: #0c0d10; padding: 12px var(--s2); }
+.review-card .crop img { border-radius: 6px; }
+.rc-body { padding: var(--s3); gap: var(--s2); }
+.rc-top .ocr { font-size: 22px; }
+.rc-actions { gap: var(--s1); }
+.rc-actions .btn { min-height: 44px; padding: 10px 8px; }
+#reviewGrid > p.card { grid-column: 1 / -1; text-align: center; padding: var(--s6) var(--s3); }
+
+/* ---------- Camera (desktop) ---------- */
+.cam-grid { grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr); gap: var(--s2); }
+.cam-panel { padding: var(--s3); gap: 12px; }
+.cam-panel .panel-sub { margin: 0; }
+.stage-card { padding: var(--s1); }
+
+/* ================= Login ================= */
+.login { max-width: 440px; padding: var(--s4); gap: var(--s2); }
+.login .field { gap: var(--s1); }
+.login .input { min-height: 48px; }
+.login .btn { justify-self: stretch !important; min-height: 48px; }
+.input:user-invalid { border-color: var(--busy); }
+.input:user-invalid:focus { box-shadow: 0 0 0 3px rgba(239, 75, 82, .2); }
+.login-back { margin-top: var(--s3); }
+
+/* ================= Staff landing ================= */
+.feat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+.feat { padding: var(--s3); border: 1px solid var(--hair); }
+.flow { gap: var(--s1); }
+.flow-node { padding: var(--s2) var(--s3); }
+
+/* ================= Responsive ================= */
+@media (max-width: 1023px) {
+  .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "slots slots" "queue cams" "qr qr"; }
+  .feat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cam-grid { grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr); }
+}
+@media (max-width: 760px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats .counter { min-height: 104px; padding: var(--s2); }
+  .stats .counter b { font-size: 44px; }
+}
+@media (max-width: 640px) {
+  .dash-page main.app { width: calc(100% - 32px); padding-top: var(--s3); }
+  .bento { grid-template-columns: minmax(0, 1fr); grid-template-areas: "slots" "queue" "cams" "qr"; }
+  .bento > .card { padding: var(--s2) 18px 18px; }
+  .bento .bento-qr { flex-direction: column; }
+  .qr-frame { order: -1; align-self: flex-start; width: 160px; }
+  .feat-grid { grid-template-columns: minmax(0, 1fr); }
+  .log-tools .filters.seg { flex: 1 1 100%; }
+  .log-tools .filters.seg button { flex: 1; }
+  .search-box { flex: 1 1 100%; margin: 0; }
+  .review-grid { grid-template-columns: minmax(0, 1fr); }
+  .rc-body { padding: var(--s2); }
+  .login { padding: var(--s3); }
+}
+@media (max-width: 560px) {
+  .adm-slots { gap: 6px; }
+  .adm-slot { padding: 8px 6px; min-height: 60px; border-radius: 12px; justify-items: center; text-align: center; }
+  .adm-slot b { font-size: 20px; }
+  .adm-slot .st-long { display: none; }
+  .adm-slot .st-short { display: block; font-size: 10px; }
+  .slot-menu { padding: 12px; }
+  .sm-actions { width: 100%; }
+  .sm-actions .btn { flex: 1; padding: 8px 10px; }
+  .card-head { flex-wrap: wrap; row-gap: 2px; }
+}
+/* Short landscape phones: the dock lives in the top bar (app.css), so the bars stay slim. */
+@media (orientation: landscape) and (max-height: 560px) {
+  .topbar { min-height: 46px; }
+  .dash-page main.app { padding-top: var(--s2); }
+  .v-head { margin-bottom: var(--s2); }
+  .stats .counter { min-height: 96px; }
+  .stats .counter b { font-size: 40px; }
+  .tab { min-height: 34px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn:active, .tab:active { transform: none; }
+}
+
+/* Camera off: a compact caption at the foot of the frame instead of a message colliding with the polygons. */
+.stage-empty { align-content: end; justify-items: center; gap: 4px; padding: var(--s2); background: linear-gradient(180deg, transparent 45%, rgba(0, 0, 0, .72)); pointer-events: none; }
+.stage-empty svg { width: 22px; height: 22px; }
+.stage-empty p { font-size: 18px; line-height: 1; }
+.stage-empty small { font-size: 12px; }
+#stageEmpty:not([hidden]) ~ .poly-layer { opacity: .7; }
+@media (max-width: 640px) { .stage-empty small { display: none; } }
+
+/* Log on phones: each session is one card-like row (labels from data-l); no desktop cell padding or rules. */
+@media (max-width: 760px) {
+  table.sessions tr { padding: var(--s2); gap: 12px var(--s2); border-bottom: 1px solid var(--hair); }
+  table.sessions tr:last-child { border-bottom: 0; }
+  table.sessions td, table.sessions td:last-child { padding: 0; border: 0; text-align: left; white-space: nowrap; }
+  table.sessions td::before { margin-bottom: 4px; }
+  table.sessions td[colspan] { padding: var(--s5) var(--s2); white-space: normal; }
+}
+
+/* Camera below 900px: viewfinder on top, controls below (landscape phones use the split from app.css). */
+@media (max-width: 900px) {
+  .cam-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.cam-stats dd { word-break: normal; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .filters.seg.mode-seg { width: 100%; }
+  .filters.seg.mode-seg button { flex: 1 1 0; min-width: 0; padding: 8px 4px; font-size: 12px; }
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  .filters.seg.mode-seg { width: 100%; }
+  .filters.seg.mode-seg button { flex: 1 1 0; min-width: 0; padding: 6px 4px; font-size: 11px; min-height: 32px; }
+}

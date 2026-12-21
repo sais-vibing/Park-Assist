@@ -108,20 +108,18 @@ function seedPreview() {
 }
 
 // ---------------- Routing ----------------
-// Views: parking (dashboard: stats, slots, vehicle log), camera, review. "sessions" opens the dashboard at the log.
+// Views: parking (dashboard), camera, sessions (vehicle log), review.
 const VIEWS = ['parking', 'camera', 'sessions', 'review'];
 function setView(v, push = true) {
   if (!VIEWS.includes(v)) v = 'parking';
   S.view = v;
-  const panel = v === 'sessions' ? 'parking' : v;
   document.querySelectorAll('.tabbar .tab').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== panel; });
+  document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== v; });
   if (push && location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
   if (v === 'camera') renderPoly();
   if (v === 'review') renderReviews();
-  if (panel === 'parking') renderSessions();
-  if (v === 'sessions') $('logCard').scrollIntoView({ block: 'start' });
-  else scrollTo({ top: 0 });
+  if (v === 'sessions') renderSessions();
+  scrollTo({ top: 0 });
 }
 
 // ---------------- Dashboard: slots grid, override menu, stats ----------------
@@ -145,7 +143,7 @@ function renderParking() {
   slotKey = key;
   const sorted = [...S.slots].sort((a, b) => a.row_label.localeCompare(b.row_label) || a.position - b.position);
   $('aSlots').innerHTML = sorted.map((s) => `<button class="adm-slot ${LABEL[s.status] || 'unknown'}${S.selected === s.id ? ' sel' : ''}" data-bay="${s.id}" aria-label="Slot ${s.id}, ${s.status}">
-      <b>${s.id}</b><span>${s.status === 'available' ? 'free' : s.status}</span></button>`).join('');
+      <b>${s.id}</b><span class="st-long">${s.status === 'available' ? 'Free' : s.status === 'occupied' ? 'Occupied' : 'Unknown'}</span><span class="st-short" aria-hidden="true">${s.status === 'available' ? 'Free' : s.status === 'occupied' ? 'Taken' : '?'}</span></button>`).join('');
   const sel = S.slots.find((s) => s.id === S.selected);
   $('slotMenu').classList.toggle('on', !!sel);
   $('smCode').textContent = sel ? sel.id : '';
@@ -169,7 +167,7 @@ function renderHeartbeats() {
   $('hbPills').innerHTML = Object.entries(ROLES).map(([role, label]) => {
     const hb = S.hb[role];
     const live = isFresh(hb);
-    return `<span class="chip ${live ? 'chip-live' : 'chip-off'}" title="${esc(hb?.source_type || 'no source')}"><i class="dot"></i>${label} · ${live ? `live ${ago(hb.last_seen_at)}` : 'offline'}</span>`;
+    return `<div class="cam-row"><span class="cam-name">${label}<small>${esc(hb?.source_type || 'no source')}</small></span><span class="chip ${live ? 'chip-live' : 'chip-off'}"><i class="dot"></i>${live ? `Live · ${ago(hb.last_seen_at)}` : 'Offline'}</span></div>`;
   }).join('');
   $('staleBanner').hidden = isFresh(S.hb.slots);
 }
@@ -622,6 +620,7 @@ function drawQR() {
   const base = $('qrBase').value.trim().replace(/\/+$/, '');
   const ok = /^https?:\/\/[^\s/]+/i.test(base);
   ['qr', 'qrDl', 'qrPrint'].forEach((id) => { $(id).hidden = !ok; });
+  document.querySelector('.qr-frame').classList.toggle('has-qr', ok);
   $('qrUrl').textContent = '';
   $('qrWarn').textContent = ok ? '' : base ? 'Use the full address, starting with https://' : 'Enter the public site address to make the QR code.';
   if (!ok || typeof window.QRCodeLib !== 'function') return;

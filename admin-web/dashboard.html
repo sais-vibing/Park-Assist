@@ -12,6 +12,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800;900&family=IBM+Plex+Mono:wght@500;700&family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css">
 <link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/hig.css">
 </head>
 <body class="dash-page">
 <div id="app" hidden>
@@ -28,80 +29,94 @@
 <div class="demo-banner" id="previewBar" hidden>Local UI preview · sample data · nothing is saved</div>
 
 <main class="app">
-  <!-- ===== Dashboard: stats, slots, vehicle log ===== -->
+  <!-- ===== Dashboard: KPIs, slots, review summary, cameras, entrance QR ===== -->
   <section class="adm-view" data-panel="parking" aria-labelledby="hParking">
     <div class="v-head">
       <div><p class="kicker" id="dArea">EPCET · Ground floor</p><h1 class="v-title" id="hParking">Dashboard</h1></div>
-      <div class="hb-pills" id="hbPills" aria-live="polite"></div>
     </div>
     <p class="lot-msg" id="staleBanner" hidden>Slot camera has been silent for over 10 s. Customers currently see every bay as <b>Unknown</b>.</p>
     <div class="stats">
-      <div class="card counter"><b id="sInside">–</b><span>Vehicles inside</span></div>
-      <div class="card counter free"><b id="sFree">–</b><span>Free slots</span></div>
-      <div class="card counter"><b id="sToday">–</b><span>Entries today</span></div>
-      <div class="card counter busy"><b id="sOcc">–</b><span>Occupancy</span></div>
+      <div class="card counter"><span>Vehicles inside</span><b id="sInside">–</b></div>
+      <div class="card counter free"><span>Free slots</span><b id="sFree">–</b></div>
+      <div class="card counter"><span>Entries today</span><b id="sToday">–</b></div>
+      <div class="card counter busy"><span>Occupancy</span><b id="sOcc">–</b></div>
     </div>
 
-    <div class="adm-grid">
-      <div style="display:grid;gap:16px;min-width:0">
-        <section class="card" aria-labelledby="hSlots">
-          <h2 class="panel-title" id="hSlots">Slots</h2>
-          <p class="panel-sub">Tap a slot to set it by hand while testing. The next camera report will replace it.</p>
-          <div class="adm-slots" id="aSlots"></div>
-          <div class="slot-menu" id="slotMenu">
-            <b id="smCode" class="display" style="font-size:22px;margin-right:6px">A1</b>
-            <span class="sm-msg" id="ovMsg">Select a slot above.</span>
-            <span id="ovSeg" class="sm-actions" role="group" aria-label="Set status">
-              <button class="btn btn-free" data-status="available">Free</button>
-              <button class="btn btn-busy" data-status="occupied">Occupied</button>
-              <button class="btn btn-grey" data-status="unknown">Unknown</button>
-            </span>
-          </div>
-        </section>
+    <div class="bento">
+      <section class="card bento-slots" aria-labelledby="hSlots">
+        <div class="card-head"><h2 class="panel-title" id="hSlots">Slots</h2><span class="card-meta">A1–A5 · B1–B5</span></div>
+        <p class="panel-sub">Tap a slot to set it by hand while testing. The next camera report replaces it.</p>
+        <div class="adm-slots" id="aSlots"></div>
+        <div class="slot-menu" id="slotMenu">
+          <b id="smCode" class="display sm-code">A1</b>
+          <span class="sm-msg" id="ovMsg">Select a slot above.</span>
+          <span id="ovSeg" class="sm-actions" role="group" aria-label="Set status">
+            <button class="btn btn-free" data-status="available">Free</button>
+            <button class="btn btn-busy" data-status="occupied">Occupied</button>
+            <button class="btn btn-grey" data-status="unknown">Unknown</button>
+          </span>
+        </div>
+      </section>
 
-        <section class="card" id="logCard" aria-labelledby="hSessions">
-          <h2 class="panel-title" id="hSessions">Vehicle log</h2>
-          <div class="filters" id="sessSeg" role="group" aria-label="Filter sessions">
-            <button data-f="active" class="on">Inside</button><button data-f="closed">Left</button><button data-f="all">All</button>
-            <input class="input log-search" id="sessSearch" type="search" placeholder="Search plate" autocomplete="off" aria-label="Search plate">
-          </div>
-          <p class="panel-sub" id="sessCount"></p>
-          <div class="table-wrap">
-            <table class="sessions"><thead><tr><th>Plate</th><th>Entry (IST)</th><th>Exit (IST)</th><th>Duration</th><th>Status</th></tr></thead>
-              <tbody id="sessBody"></tbody></table>
-          </div>
-        </section>
-      </div>
+      <section class="card bento-queue" aria-labelledby="hQueue">
+        <div class="card-head"><h2 class="panel-title" id="hQueue">Review queue</h2></div>
+        <p class="panel-sub">Plates the system would not guess.</p>
+        <div class="queue-sum"><b class="display" id="queueOpen">0</b><span>open items</span></div>
+        <button class="btn btn-amber card-action" type="button" data-goto="review">Open review queue</button>
+      </section>
 
-      <div style="display:grid;gap:16px;min-width:0">
-        <section class="card" aria-labelledby="hQueue">
-          <h2 class="panel-title" id="hQueue">Review queue</h2>
-          <p class="panel-sub">Plates the system would not guess. Each one needs a person.</p>
-          <div class="queue-sum"><b class="display" id="queueOpen">0</b><span>open items</span></div>
-          <button class="btn btn-amber" type="button" data-goto="review">Open review queue</button>
-        </section>
+      <section class="card bento-cams" aria-labelledby="hCams">
+        <div class="card-head"><h2 class="panel-title" id="hCams">Cameras</h2><span class="card-meta">10 s rule</span></div>
+        <p class="panel-sub">A camera silent for over 10 seconds turns public slots Unknown.</p>
+        <div class="cam-list" id="hbPills" aria-live="polite"></div>
+        <button class="btn btn-ghost card-action" type="button" data-goto="camera">Open camera</button>
+      </section>
 
-        <section class="card qr-box" aria-labelledby="hQr">
-          <h2 class="panel-title" id="hQr">Entrance QR code</h2>
-          <p class="panel-sub" style="margin:0">Drivers scan it to open the live slots on the public site.</p>
+      <section class="card bento-qr qr-box" aria-labelledby="hQr">
+        <div class="qr-main">
+          <div class="card-head"><h2 class="panel-title" id="hQr">Entrance QR code</h2></div>
+          <p class="panel-sub">Drivers scan it to open the live slots on the public site.</p>
           <label class="field qr-field">Public site address<input class="input" id="qrBase" type="url" inputmode="url" placeholder="https://your-public-site.vercel.app" autocomplete="off"></label>
-          <canvas id="qr" width="232" height="232" aria-label="QR code that opens the live slots page" hidden></canvas>
           <p class="qr-url" id="qrUrl"></p>
           <p class="warn-note" id="qrWarn">Enter the public site address to make the QR code.</p>
-          <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+          <div class="qr-actions">
             <a class="btn btn-amber" id="qrDl" download="park-assist-qr.png" hidden>Download PNG</a>
             <button class="btn btn-ghost" id="qrPrint" type="button" hidden>Print</button>
           </div>
-        </section>
-      </div>
+        </div>
+        <div class="qr-frame"><canvas id="qr" width="232" height="232" aria-label="QR code that opens the live slots page" hidden></canvas><span class="qr-placeholder" aria-hidden="true">QR</span></div>
+      </section>
     </div>
+  </section>
+
+  <!-- ===== Log: parking sessions ===== -->
+  <section class="adm-view" data-panel="sessions" aria-labelledby="hSessions" hidden>
+    <div class="v-head">
+      <div><p class="kicker">Times in IST</p><h1 class="v-title" id="hSessions">Vehicle log</h1></div>
+    </div>
+    <div class="log-tools">
+      <div class="filters seg" id="sessSeg" role="group" aria-label="Filter sessions">
+        <button data-f="active" class="on">Inside</button><button data-f="closed">Left</button><button data-f="all">All</button>
+      </div>
+      <label class="search-box"><span class="sr-only">Search plate</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <input class="input log-search" id="sessSearch" type="search" placeholder="Search plate" autocomplete="off">
+      </label>
+      <span class="card-meta" id="sessCount"></span>
+    </div>
+    <section class="card log-card" id="logCard" aria-label="Sessions">
+      <div class="table-wrap">
+        <table class="sessions"><thead><tr><th>Plate</th><th>Entry (IST)</th><th>Exit (IST)</th><th>Duration</th><th>Status</th></tr></thead>
+          <tbody id="sessBody"></tbody></table>
+      </div>
+    </section>
   </section>
 
   <!-- ===== Camera: 3 modes + polygon editor ===== -->
   <section class="adm-view" data-panel="camera" aria-labelledby="hCamera" hidden>
     <div class="v-head">
       <div><p class="kicker">Phone or webcam</p><h1 class="v-title" id="hCamera">Camera</h1></div>
-      <div class="filters mode-seg" id="modeSeg" role="tablist" aria-label="Camera mode">
+      <div class="filters seg mode-seg" id="modeSeg" role="tablist" aria-label="Camera mode">
         <button role="tab" data-role="entrance">Entry Camera</button>
         <button role="tab" data-role="slots" class="on">Slot Monitoring</button>
         <button role="tab" data-role="exit">Exit Camera</button>
@@ -158,7 +173,7 @@
   <section class="adm-view" data-panel="review" aria-labelledby="hReview" hidden>
     <div class="v-head">
       <div><p class="kicker">Unclear plates</p><h1 class="v-title" id="hReview">Review queue</h1></div>
-      <div class="filters" id="revSeg" role="group" aria-label="Filter review items">
+      <div class="filters seg" id="revSeg" role="group" aria-label="Filter review items">
         <button data-f="open" class="on">Open</button><button data-f="resolved">Resolved</button>
       </div>
     </div>

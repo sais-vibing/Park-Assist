@@ -1,0 +1,117 @@
+/* ===== Park Assist · HIG layer (customer-web) =====
+   Apple-style layout and craft on top of the teammate design system: an 8pt spacing rhythm, hairline
+   borders, translucent chrome with a solid fallback, size-specific type, tabular numbers, no-wrap controls,
+   balanced grids. Same tokens as admin-web/css/hig.css (each site keeps its own copy). */
+
+:root {
+  --amber: #FFEC00;            /* brand accent */
+  --amber-2: #FFF200;
+  --s1: 8px; --s2: 16px; --s3: 24px; --s4: 32px; --s5: 40px; --s6: 48px; --s8: 64px;
+  --hair: rgba(242, 240, 233, .08);
+  --hair-2: rgba(242, 240, 233, .14);
+  --surface: #191c21;
+  --r-card: 20px;
+  --glow: 0 10px 28px -14px rgba(255, 236, 0, .55);
+}
+
+/* ---------- Type and numbers ---------- */
+h1, h2, h3, .v-title, .section-title { text-wrap: balance; }
+p { text-wrap: pretty; }
+.counter b, .ac-dist, .reco .big, .chip, .updated, .ld-pct, .ph-count, .bay .code { font-variant-numeric: tabular-nums; }
+
+/* ---------- Controls ---------- */
+.btn { white-space: nowrap; min-height: 44px; justify-content: center; }
+.btn:active { transform: scale(.97); transition-duration: .1s; }
+.btn-amber { box-shadow: var(--glow); }
+.btn-amber:hover { box-shadow: 0 14px 32px -14px rgba(255, 236, 0, .7); }
+.chip { white-space: nowrap; }
+.input { min-height: 44px; }
+.input:focus, .input:focus-visible { outline: none; border-color: var(--amber); box-shadow: 0 0 0 3px rgba(255, 236, 0, .16); }
+
+/* ---------- Surfaces ---------- */
+.card, .feat, .team-grid li {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .025), rgba(255, 255, 255, 0) 40%), var(--asphalt-2);
+  border: 1px solid var(--hair); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .035);
+}
+.card { border-radius: var(--r-card); }
+
+/* ---------- Chrome: translucent bars over scrolling content ---------- */
+.topbar { background: rgba(21, 23, 27, .72); -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%); border-bottom: 1px solid var(--hair); min-height: 64px; }
+.tabbar {
+  background: rgba(29, 32, 38, .78); -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid var(--hair-2); box-shadow: 0 20px 40px -16px #000, inset 0 1px 0 rgba(255, 255, 255, .06);
+  bottom: calc(14px + env(safe-area-inset-bottom));
+}
+.tab { min-height: 48px; }
+.tab:active { transform: scale(.96); }
+.nav.solid { background: rgba(21, 23, 27, .72); -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%); border-bottom: 1px solid var(--hair); }
+@media (prefers-reduced-transparency: reduce) {
+  .topbar, .tabbar, .nav.solid { -webkit-backdrop-filter: none; backdrop-filter: none; background: #15171b; }
+}
+
+/* ================= Landing ================= */
+.hero-ctas { gap: 12px; }
+section.features, section.team { padding-top: clamp(80px, 10vw, 128px); }
+.section-title { margin: var(--s2) 0 var(--s5); }
+.feat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+.feat { padding: var(--s3); border-radius: var(--r-card); }
+.feat-ic { margin-bottom: var(--s2); }
+.team-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+.team-grid li { padding: var(--s3); border-radius: 16px; }
+.team-guide { margin-top: var(--s3); max-width: 70ch; }
+.cta h2 { margin-bottom: var(--s4); }
+.foot { padding: var(--s3) 0 var(--s5); align-items: baseline; }
+
+/* ================= App (spaces) ================= */
+main.app { width: min(1120px, 100% - 48px); padding-top: var(--s4); padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
+.v-head { margin-bottom: var(--s3); gap: var(--s2); }
+.v-head .kicker { margin-bottom: var(--s1); }
+.search-field { margin-bottom: var(--s2); }
+.area-list { gap: var(--s2); }
+
+/* Live slots */
+.counters { gap: var(--s2); margin-bottom: var(--s2); }
+.counters .counter { padding: var(--s2) var(--s3) 20px; display: flex; flex-direction: column; gap: var(--s1); }
+.reco { gap: var(--s2); padding: var(--s2) var(--s3); margin-bottom: var(--s2); border-radius: var(--r-card); }
+.lot { padding: var(--s3); border-color: var(--hair); }
+.legend { gap: var(--s1) var(--s3); margin-top: var(--s2); }
+.legend span { white-space: nowrap; }
+.slot-actions { margin-top: var(--s3); }
+.lot-msg { margin-top: var(--s2); }
+
+/* Services: three equal cards */
+.svc-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+.svc { padding: var(--s3); min-height: 220px; }
+
+/* ================= Responsive ================= */
+@media (max-width: 1023px) {
+  .feat-grid, .team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .svc-grid { grid-template-columns: minmax(0, 1fr); }
+  .svc { min-height: 0; }
+}
+@media (max-width: 640px) {
+  main.app { width: calc(100% - 32px); padding-top: var(--s3); }
+  .feat-grid, .team-grid { grid-template-columns: minmax(0, 1fr); }
+  .counters { gap: var(--s1); }
+  .counters .counter { padding: 12px 14px 14px; }
+  .reco { padding: 12px var(--s2); }
+  .lot { padding: 12px 10px; }
+  .slot-actions .btn { flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn:active, .tab:active { transform: none; }
+}
+
+/* Live slots: a focused column so both bay rows and the lane fit on one laptop screen. */
+#v-slots { max-width: 880px; margin-inline: auto; }
+@media (min-width: 641px) {
+  .lot .bay { aspect-ratio: 1 / 1.12; }
+  .bay .mini-car { width: 36%; }
+  #v-slots .counters .counter { padding: 12px var(--s3) 14px; gap: 4px; }
+  #v-slots .counters .counter b { font-size: 48px; }
+  #v-slots .reco { padding: 12px var(--s3); }
+  #v-slots .reco .big { font-size: 36px; }
+  #v-slots .v-title { font-size: 52px; }
+}
