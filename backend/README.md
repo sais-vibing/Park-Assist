@@ -1,4 +1,4 @@
-# backend/ (Step 3: Python AI backend)
+# backend/ (Python AI backend)
 
 FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the backend secret key.
 
@@ -12,14 +12,19 @@ FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the ba
 | `tests/test_rules.py` | Tests for the rules and the entry/exit routing (fake Supabase, no models needed). |
 | `tests/test_vision.py` | Auto-detect tests: synthetic 2×5 lots, blank/noise/partial fallbacks, the trigger handler, the endpoint. |
 | `tests/test_slot_detector.py` | Occupancy logic (no models) plus real-image checks on `data\test_slots\` (skipped when the images or weights are absent). |
+| `requirements.txt` / `requirements-dev.txt` | Runtime packages / test and lint extras (`pytest`, `httpx`, `ruff`; includes the runtime file). |
+| `ruff.toml` | Lint rules for this folder. |
 
 ## 1. Setup (once)
 
-All commands run from the repository root, `C:\dev\Park-Assist`.
+All commands run from the repository root.
 
 ```powershell
-.venv\Scripts\python -m pip install -r backend\requirements.txt
+.venv\Scripts\python -m pip install -r backend\requirements-dev.txt
 ```
+
+(`requirements-dev.txt` installs the runtime packages from `requirements.txt` plus `pytest`, `httpx` and `ruff`;
+a machine that only runs the workers can install `requirements.txt` alone.)
 
 PaddleOCR installs `opencv-contrib-python` (a GUI build). The project uses headless OpenCV only, so swap it back:
 
@@ -136,11 +141,17 @@ curl.exe -X POST -F "file=@C:\path\to\lot.jpg" http://127.0.0.1:8000/api/v1/auto
 Without `-F file=...` it uses the newest `live-frames/epcet/slots.jpg`. Add `?commit=true` to save a clean result to
 `slots.polygon`.
 
-## 6. Tests
+## 6. Tests and lint
 
 ```powershell
 .venv\Scripts\python -m pytest backend\tests -q
 ```
+
+```powershell
+.venv\Scripts\ruff check backend
+```
+
+60 tests; the 5 real-image tests skip themselves without `data\test_slots\*.png` and the `models\*.pt` weights.
 
 ## Rules the backend enforces
 

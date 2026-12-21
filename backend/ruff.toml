@@ -1,0 +1,31 @@
+# Lint rules for backend/. Run from the repository root:  .venv\Scripts\ruff check backend
+line-length = 120
+target-version = "py311"
+
+[lint]
+select = [
+  "E", "W",          # pycodestyle
+  "F",               # pyflakes: unused imports, undefined names
+  "I",               # import order
+  "B",               # bugbear
+  "BLE",             # every broad `except Exception` must say why (noqa with a reason) or re-raise
+  "UP",              # modern syntax for Python 3.11
+  "SIM",             # simpler control flow
+  "RUF",             # ruff rules, including RUF100 (unused noqa)
+  "S110",            # try/except/pass
+  "S324",            # weak hashes: md5 here is change detection only, marked with noqa
+  "PLR0402",         # `from x import y` instead of `import x.y as y`
+]
+ignore = [
+  "B905",            # zip(strict=True) would change behaviour: zip(lines, lines[1:]) differs in length on purpose
+]
+
+[lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.File"]  # `file: UploadFile = File(...)` is the standard FastAPI pattern
+
+[lint.isort]
+known-first-party = ["db", "main", "rules", "vision"]
+
+[lint.per-file-ignores]
+"tests/*.py" = ["E402"]  # `import vision` comes after pytest.importorskip("cv2") on purpose
+"run.py" = ["RUF100"]    # its `# noqa: E402` comments stay for linters that do not know the sys.path exemption

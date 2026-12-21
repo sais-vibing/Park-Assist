@@ -19,7 +19,8 @@ Smart parking for the EPCET campus (Bengaluru): 10 bays, A1–A5 and B1–B5. Cu
 ## Backend stack (for reference)
 FastAPI · OpenCV (`opencv-python-headless` only, never `opencv-python`) · Ultralytics YOLO `yolo26n.pt` (COCO cars)
 + `yolo26n-obb.pt` (overhead oriented boxes) · PaddleOCR English recogniser `en_PP-OCRv5_mobile_rec` · pytest suite
-in `backend/tests/` (60 tests). Service-role key lives only in the backend `.env`.
+in `backend/tests/` (60 tests) · ruff (`backend/ruff.toml`). Runtime packages in `requirements.txt`, test/lint extras in
+`requirements-dev.txt`. Service-role key lives only in the backend `.env`.
 
 ## Invariants (never break)
 1. **Public privacy:** `anon` may only `SELECT` `facilities`, `slots`, `camera_heartbeats`. `customer-web` never queries
@@ -58,15 +59,19 @@ Restyle around these; keep every DOM id and `data-*` attribute the scripts read 
     Coordinates are 0–1 fractions of the visible 16:9 frame.
   - Sessions table (IST times, live durations), Review Queue (signed `plate-crops` URLs, approve/correct/resolve),
     entrance QR (generate, download PNG, print via `vendor/qrcode.js`).
+  - Review reasons: `REASONS` maps the backend codes (`rules.py` `REASON_*`) plus the preview demo codes; `.r-<code>` chips.
 
 ## Design system
 Teammate's UI (asphalt surfaces, Big Shoulders Display / Manrope / IBM Plex Mono, cards, chips, floating tab dock,
 Web Audio sounds) + `css/hig.css` per site (Apple-HIG layer: 8pt spacing, hairlines, translucent chrome, #FFEC00
-accent, tabular numbers, 44px no-wrap controls). Edit `hig.css` for layout polish; keep both copies in sync.
+accent, tabular numbers, 44px no-wrap controls). Edit `hig.css` for layout polish. The two `hig.css` files share the
+same tokens and base rules but are site-specific by design (admin has dashboard/camera/log/review layout): change a
+shared rule in both, never copy one file over the other. `style.css`, `sound.js` and `api/config.js` stay byte-identical.
 
 ## Tooling rules
 - **Never call Context7** (it hangs). Use Context7-free knowledge or read local code.
-- Git: always `git -C C:\dev\Park-Assist ...`. Stage explicit paths only.
+- Git: run from the repository root (or `git -C <repo root>`). Stage explicit paths only.
+- Backend checks: `.venv\Scripts\python -m pytest backend\tests -q` (60 pass) and `.venv\Scripts\ruff check backend`.
 - Before committing: `git diff --cached --name-only` shows no `.env`, `data/`, `models/`, `docs/references/`;
   grep the staged diff for `service_role`, `sb_secret`, `eyJ` (must find nothing).
 - End commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.

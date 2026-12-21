@@ -29,7 +29,8 @@ def draw_lot(width=1280, height=720, thickness=6, lane=True, cars=True, noise=8,
     for (x0, x1), back in ((A_X, A_X[0]), (B_X, B_X[1])):
         for y in Y_LEVELS:
             cv2.line(img, (px(x0, width), px(y, height)), (px(x1, width), px(y, height)), white, thickness)
-        cv2.line(img, (px(back, width), px(Y_LEVELS[0], height)), (px(back, width), px(Y_LEVELS[-1], height)), white, thickness)
+        cv2.line(img, (px(back, width), px(Y_LEVELS[0], height)), (px(back, width), px(Y_LEVELS[-1], height)),
+                 white, thickness)
     if lane:  # dashed centre line: clutter the detector must ignore
         for y in range(0, height, 60):
             cv2.line(img, (width // 2, y), (width // 2, y + 30), (200, 200, 200), 4)
@@ -182,8 +183,9 @@ def test_local_camera_uses_its_own_frame():
 
 # ----------------------------------------------------------- API endpoint ----
 def test_endpoint_dry_run_with_uploaded_image():
-    import main
     from fastapi.testclient import TestClient
+
+    import main
 
     client = TestClient(main.app)
     res = client.post("/api/v1/auto-detect-slots", files={"file": ("lot.jpg", jpeg(draw_lot()), "image/jpeg")})
@@ -193,8 +195,9 @@ def test_endpoint_dry_run_with_uploaded_image():
 
 
 def test_endpoint_rejects_non_images():
-    import main
     from fastapi.testclient import TestClient
+
+    import main
 
     res = TestClient(main.app).post("/api/v1/auto-detect-slots", files={"file": ("x.txt", b"hello", "text/plain")})
     assert res.status_code == 400

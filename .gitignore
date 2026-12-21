@@ -7,16 +7,18 @@
 *.crt
 .vercel/
 
-# --- Python (backend, Step 3) ---
+# --- Python (backend) ---
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
 
-# --- Runtime data, AI weights, raw footage ---
-data/
-models/
+# --- Runtime data, AI weights, raw footage (root folders only) ---
+/data/
+/models/
+*.db
+*.sqlite
 *.onnx
 *.pt
 *.mp4
@@ -32,3 +34,12 @@ Thumbs.db
 desktop.ini
 .idea/
 .vscode/
+
+# --- Local AI-tooling installs (skills, agents, hooks): per machine, never part of the app ---
+.agents/
+.claude/skills/
+.claude/agents/
+.claude/settings.local.json
+.codex/
+.impeccable/
+skills-lock.json

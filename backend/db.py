@@ -27,7 +27,10 @@ UNIQUE_VIOLATION = "23505"  # Postgres error code: a unique index refused the ro
 def load_settings() -> dict[str, str]:
     """Read backend/.env by path (works from any working directory). Values are stripped."""
     load_dotenv(ENV_FILE)
-    get = lambda name, default="": (os.environ.get(name) or default).strip()  # noqa: E731
+
+    def get(name: str, default: str = "") -> str:
+        return (os.environ.get(name) or default).strip()
+
     return {
         "url": get("SUPABASE_URL"),
         "key": get("SUPABASE_SECRET_KEY"),
@@ -102,9 +105,8 @@ class ParkingStore:
                 raise
             # Either this exact event was already stored (a retry), or another active session for
             # the plate appeared between our check and the insert (a race). Tell them apart.
-            if self._session_by_event(event_uuid):
-                return {"event_uuid": event_uuid, "action": "open_session", "plate": plate.plate_normalized}
-            return self._review(event_uuid, "entrance", plate, rules.REASON_DUPLICATE, crop_jpeg)
+            if not self._session_by_event(event_uuid):
+                return self._review(event_uuid, "entrance", plate, rules.REASON_DUPLICATE, crop_jpeg)
         return {"event_uuid": event_uuid, "action": "open_session", "plate": plate.plate_normalized}
 
     # ------------------------------------------------------------- exit ----
@@ -180,7 +182,8 @@ class ParkingStore:
     def slot_polygons(self) -> dict[str, list]:
         """{slot_id: [[x, y] x4]} in normalized (0..1) frame coordinates."""
         res = self.client.table("slots").select("id, polygon").eq("facility_id", self.facility_id).execute()
-        return {r["id"]: r["polygon"] for r in res.data if isinstance(r.get("polygon"), list) and len(r["polygon"]) >= 3}
+        return {r["id"]: r["polygon"] for r in res.data
+                if isinstance(r.get("polygon"), list) and len(r["polygon"]) >= 3}
 
     def set_slot_polygons(self, polygons: dict[str, list]) -> None:
         """Save auto-detected bay polygons. Each update fires Realtime, so the admin editor snaps to them."""

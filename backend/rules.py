@@ -228,9 +228,9 @@ class PlateVoter:
         This only IGNORES such reads; it never turns them into another plate.
         """
         for plate, at in self._last_event.items():
-            if plate != self.UNREADABLE and now - at < self.cooldown and len(plate) == len(normalized):
-                if sum(a != b for a, b in zip(plate, normalized)) <= 2:
-                    return True
+            if (plate != self.UNREADABLE and now - at < self.cooldown and len(plate) == len(normalized)
+                    and sum(a != b for a, b in zip(plate, normalized)) <= 2):
+                return True
         return False
 
     def update(self, raw: str | None, confidence: float, now: float) -> PlateVote | None:

@@ -1,5 +1,6 @@
-# Park Assist backend (Step 3). Install into the repo's .venv:
+# Park Assist backend runtime packages. Install into the repo's .venv:
 #   .venv\Scripts\python -m pip install -r backend\requirements.txt
+# For tests and lint add backend\requirements-dev.txt (it includes this file).
 # Tested on Windows 11 / Python 3.11 (CPU only). The Paddle packages are pinned because
 # vision.py relies on their internals (headless-OpenCV shim, oneDNN switch).
 fastapi>=0.115
@@ -15,7 +16,6 @@ ultralytics>=8.4          # yolo26n.pt needs 8.4+
 paddlepaddle==3.3.1
 paddleocr==3.8.0
 paddlex==3.8.0
-pytest>=8.0
 
 # NOTE: paddleocr pulls in opencv-contrib-python (a GUI build). Remove it right after installing:
 #   .venv\Scripts\python -m pip uninstall -y opencv-contrib-python opencv-python

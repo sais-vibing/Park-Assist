@@ -6,10 +6,9 @@
 :root {
   --amber: #FFEC00;            /* brand accent */
   --amber-2: #FFF200;
-  --s1: 8px; --s2: 16px; --s3: 24px; --s4: 32px; --s5: 40px; --s6: 48px; --s8: 64px;
+  --s1: 8px; --s2: 16px; --s3: 24px; --s4: 32px; --s5: 40px;
   --hair: rgba(242, 240, 233, .08);
   --hair-2: rgba(242, 240, 233, .14);
-  --surface: #191c21;
   --r-card: 20px;
   --glow: 0 10px 28px -14px rgba(255, 236, 0, .55);
 }

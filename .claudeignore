@@ -1,0 +1,8 @@
+# Keep Claude's file search out of bulky or private local folders (best effort: support varies by version).
+data/
+models/
+.venv/
+.agents/
+.claude/skills/
+.env*
+docs/brand_kit/mockups/

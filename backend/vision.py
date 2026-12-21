@@ -11,11 +11,14 @@ Heavy libraries (cv2, ultralytics, paddleocr) are imported inside functions so t
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import itertools
 import os
 import threading
 import time
 from pathlib import Path
+from typing import ClassVar
 
 import rules
 
@@ -64,11 +67,11 @@ class _LocalCamera:
     VideoCapture open a webcam at a time.
     """
 
-    _open: dict[int, "_LocalCamera"] = {}
+    _open: ClassVar[dict[int, _LocalCamera]] = {}
     _guard = threading.Lock()
 
     @classmethod
-    def get(cls, index: int) -> "_LocalCamera":
+    def get(cls, index: int) -> _LocalCamera:
         with cls._guard:
             cam = cls._open.get(index)
             if cam is None:
@@ -400,6 +403,9 @@ def detect_slot_vehicles(frame, polygons: dict[str, list] | None = None) -> tupl
 
 
 # ================================================================= slots ====
+FOOT_TOP, FOOT_BOTTOM = 0.25, 0.80  # the ground band of an angled-camera COCO box (see footprint)
+
+
 def footprint(vehicle: dict) -> list[list[float]]:
     """The part of a vehicle that actually stands in its bay, as a convex polygon in pixels.
 
@@ -415,9 +421,6 @@ def footprint(vehicle: dict) -> list[list[float]]:
     x1, y1, x2, y2 = vehicle["box"]
     top, bottom = y1 + FOOT_TOP * (y2 - y1), y1 + FOOT_BOTTOM * (y2 - y1)
     return [[x1, top], [x2, top], [x2, bottom], [x1, bottom]]
-
-
-FOOT_TOP, FOOT_BOTTOM = 0.25, 0.80  # the ground band of an angled-camera COCO box (see footprint)
 
 
 def bay_overlaps(vehicle: dict, polygons: dict[str, list], width: int, height: int) -> dict[str, float]:
@@ -723,7 +726,7 @@ def handle_detect_request(store, detector: SlotDetector, local_frame, state: dic
     raw = store.detect_request()
     if raw is None:
         return None
-    digest = hashlib.md5(raw).hexdigest()  # change detection, not security
+    digest = hashlib.md5(raw).hexdigest()  # noqa: S324 - change detection, not security
     if digest == state.get("last_request"):
         return None
     state["last_request"] = digest
@@ -805,7 +808,7 @@ def _accept_headless_opencv() -> None:
     OpenCV only (CLAUDE.md #12), so for that ONE name we report the headless cv2 version.
     Must run before anything imports paddlex / paddleocr.
     """
-    import importlib.metadata as metadata
+    from importlib import metadata
 
     if getattr(metadata.version, "_park_assist", False):
         return
@@ -884,7 +887,7 @@ def choose_plate(lines: list[tuple[str, float, list | None]]):
     candidates = []
     for text, score, box in lines:
         candidates.append((text, score, [box]))
-    for (t1, s1, b1), (t2, s2, b2) in zip(lines, lines[1:]):
+    for (t1, s1, b1), (t2, s2, b2) in itertools.pairwise(lines):
         candidates.append((f"{t1} {t2}", min(s1, s2), [b1, b2]))
     candidates = [c for c in candidates if len(rules.normalize_plate(c[0])) >= PlateReader.MIN_CHARS]
     if not candidates:
@@ -931,6 +934,13 @@ def _frame_label(frame, source: FrameSource) -> str:
     return f"frame {width}x{height}{size}"
 
 
+def _start_failed(role: str, store, source: FrameSource | None, err: Exception) -> None:
+    """A worker could not start: report it on /health instead of dying silently, and release the camera."""
+    _status(role, state="error", error=str(err))
+    log(role, f"FAILED to start: {err}")
+    _shutdown_source(store, role, source)
+
+
 def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
     """Slot worker: frame -> YOLO -> polygons -> debounce -> write only changed bays.
 
@@ -946,10 +956,8 @@ def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
         load_yolo()
         overhead_available()  # loads and warms up yolo26n-obb.pt; COCO-only if it cannot
         detector = SlotDetector(store.slot_polygons())
-    except Exception as err:  # noqa: BLE001 - report on /health instead of dying silently
-        _status("slots", state="error", error=str(err))
-        log("slots", f"FAILED to start: {err}")
-        _shutdown_source(store, "slots", source)
+    except Exception as err:
+        _start_failed("slots", store, source, err)
         raise
     written: dict[str, str] = {}  # what Supabase holds now, so only changes are written
     clock = {"polygons": time.time(), "frame": time.time(), "beat": 0.0, "detect": 0.0}
@@ -1028,10 +1036,8 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
         log(role, f"loading YOLO + PaddleOCR ... (source: {spec}, {source.path})")
         load_yolo()
         load_ocr()
-    except Exception as err:  # noqa: BLE001
-        _status(role, state="error", error=str(err))
-        log(role, f"FAILED to start: {err}")
-        _shutdown_source(store, role, source)
+    except Exception as err:
+        _start_failed(role, store, source, err)
         raise
     reader, voter = PlateReader(), rules.PlateVoter()
     handle = store.process_entry if role == "entrance" else store.process_exit
@@ -1055,7 +1061,7 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
                     voter.update(None, 0.0, started)
                     if source.is_mobile:  # a webcam logs only frames with text, to keep it readable
                         log(role, f"{_frame_label(frame, source)} | OCR: no plate text")
-                if found:
+                else:
                     text, conf, crop = found
                     key = rules.normalize_plate(text)
                     crops.pop(key, None)
@@ -1105,9 +1111,7 @@ def _shutdown_source(store, role: str, source: FrameSource | None) -> None:
     if source is not None:
         source.close()
     if source is not None and not source.is_mobile:
-        try:
+        with contextlib.suppress(Exception):  # shutting down anyway
             store.heartbeat(role, source.source_type, False)
-        except Exception:  # noqa: BLE001 - shutting down anyway
-            pass
     if STATUS.get(role, {}).get("state") != "error":
         _status(role, state="stopped")

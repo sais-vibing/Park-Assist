@@ -5,6 +5,7 @@ import { connect, previewAllowed, PREVIEW_KEY, isFresh } from './supa.js';
 
 const FAC = 'epcet';
 const ROLES = { entrance: 'Entry', slots: 'Slots', exit: 'Exit' };
+const QR_KEY = 'pa-public-site'; // localStorage: the public site address typed once for the entrance QR
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const normPlate = (p) => String(p || '').toUpperCase().replace(/[\s-]/g, ''); // never swaps O/0 or I/1
@@ -124,6 +125,8 @@ function setView(v, push = true) {
 
 // ---------------- Dashboard: slots grid, override menu, stats ----------------
 const LABEL = { available: 'free', occupied: 'occupied', unknown: 'unknown' };
+// Bay button text: [long label, short label for narrow screens].
+const STATUS_TEXT = { available: ['Free', 'Free'], occupied: ['Occupied', 'Taken'], unknown: ['Unknown', '?'] };
 const istDay = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
 function renderStats() {
   const total = S.slots.length;
@@ -142,8 +145,11 @@ function renderParking() {
   if (key === slotKey) return;
   slotKey = key;
   const sorted = [...S.slots].sort((a, b) => a.row_label.localeCompare(b.row_label) || a.position - b.position);
-  $('aSlots').innerHTML = sorted.map((s) => `<button class="adm-slot ${LABEL[s.status] || 'unknown'}${S.selected === s.id ? ' sel' : ''}" data-bay="${s.id}" aria-label="Slot ${s.id}, ${s.status}">
-      <b>${s.id}</b><span class="st-long">${s.status === 'available' ? 'Free' : s.status === 'occupied' ? 'Occupied' : 'Unknown'}</span><span class="st-short" aria-hidden="true">${s.status === 'available' ? 'Free' : s.status === 'occupied' ? 'Taken' : '?'}</span></button>`).join('');
+  $('aSlots').innerHTML = sorted.map((s) => {
+    const [long, short] = STATUS_TEXT[s.status] || STATUS_TEXT.unknown;
+    return `<button class="adm-slot ${LABEL[s.status] || 'unknown'}${S.selected === s.id ? ' sel' : ''}" data-bay="${s.id}" aria-label="Slot ${s.id}, ${s.status}">
+      <b>${s.id}</b><span class="st-long">${long}</span><span class="st-short" aria-hidden="true">${short}</span></button>`;
+  }).join('');
   const sel = S.slots.find((s) => s.id === S.selected);
   $('slotMenu').classList.toggle('on', !!sel);
   $('smCode').textContent = sel ? sel.id : '';
@@ -189,11 +195,9 @@ async function listDevices() {
 async function openCam() {
   if (!navigator.mediaDevices?.getUserMedia) return toast('Camera needs HTTPS (or localhost) and a supported browser.');
   closeTracks();
-  const video_ = cam.deviceId
-    ? { deviceId: { exact: cam.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-    : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } };
+  const pick = cam.deviceId ? { deviceId: { exact: cam.deviceId } } : { facingMode: { ideal: 'environment' } };
   try {
-    cam.stream = await navigator.mediaDevices.getUserMedia({ video: video_, audio: false });
+    cam.stream = await navigator.mediaDevices.getUserMedia({ video: { ...pick, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
   } catch (e) {
     return toast(e.name === 'NotAllowedError' ? 'Camera permission was denied.' : `Could not open camera: ${e.message}`);
   }
@@ -329,24 +333,28 @@ function nearestHandle(e) {
   });
   return best;
 }
+// Polygon corners (0..1 fractions) -> overlay pixels, and the label position (mean of the 4 corners).
+const toPx = (pts, H) => pts.map(([x, y]) => [x * VW, y * H]);
+const centroid = (P) => [P.reduce((a, p) => a + p[0], 0) / P.length, P.reduce((a, p) => a + p[1], 0) / P.length];
+const pointsAttr = (P) => P.map((p) => p.join(',')).join(' ');
 function renderPoly() {
   const H = vh();
   const svg = $('polyLayer');
   svg.setAttribute('viewBox', `0 0 ${VW} ${H}`);
   svg.setAttribute('preserveAspectRatio', 'none');
   svg.innerHTML = Object.entries(S.poly).map(([id, pts]) => {
-    const P = pts.map(([x, y]) => [x * VW, y * H]);
-    const cx = P.reduce((a, p) => a + p[0], 0) / 4, cy = P.reduce((a, p) => a + p[1], 0) / 4;
-    return `<g data-id="${id}"><polygon points="${P.map((p) => p.join(',')).join(' ')}"/><text x="${cx}" y="${cy}">${id}</text>${P.map((p, k) => `<circle data-k="${k}" cx="${p[0]}" cy="${p[1]}" r="${handleR()}"/>`).join('')}</g>`;
+    const P = toPx(pts, H);
+    const [cx, cy] = centroid(P);
+    return `<g data-id="${id}"><polygon points="${pointsAttr(P)}"/><text x="${cx}" y="${cy}">${id}</text>${P.map((p, k) => `<circle data-k="${k}" cx="${p[0]}" cy="${p[1]}" r="${handleR()}"/>`).join('')}</g>`;
   }).join('');
 }
 function updatePolyEl(id) {
-  const H = vh();
   const g = $('polyLayer').querySelector(`g[data-id="${id}"]`);
-  const P = S.poly[id].map(([x, y]) => [x * VW, y * H]);
-  g.querySelector('polygon').setAttribute('points', P.map((p) => p.join(',')).join(' '));
+  const P = toPx(S.poly[id], vh());
+  const [cx, cy] = centroid(P);
+  g.querySelector('polygon').setAttribute('points', pointsAttr(P));
   const t = g.querySelector('text');
-  t.setAttribute('x', P.reduce((a, p) => a + p[0], 0) / 4); t.setAttribute('y', P.reduce((a, p) => a + p[1], 0) / 4);
+  t.setAttribute('x', cx); t.setAttribute('y', cy);
   g.querySelectorAll('circle').forEach((c, k) => { c.setAttribute('cx', P[k][0]); c.setAttribute('cy', P[k][1]); });
 }
 let drag = null;
@@ -487,7 +495,15 @@ function tickDurations() {
 }
 
 // ---------------- Review Queue ----------------
-const REASONS = { unreadable: 'Unreadable', invalid_plate: 'Invalid plate', duplicate_entry: 'Duplicate entry', unmatched_exit: 'Unmatched exit', conflict: 'Conflict' };
+const REASONS = {
+  // Codes the backend writes (backend/rules.py REASON_*).
+  low_confidence_or_invalid_plate: 'Unclear plate',
+  duplicate_active_session: 'Duplicate entry',
+  unmatched_exit: 'Unmatched exit',
+  exit_before_entry: 'Exit before entry',
+  // Sample-data codes used only by the localhost preview.
+  unreadable: 'Unreadable', invalid_plate: 'Invalid plate', duplicate_entry: 'Duplicate entry', conflict: 'Conflict',
+};
 function plateImage(text) {
   // Preview-only stand-in for a real plate crop.
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100"><rect width="300" height="100" fill="#111"/><rect x="30" y="22" width="240" height="56" rx="6" fill="#f4f4f0" stroke="#222" stroke-width="3"/><text x="150" y="61" font-family="monospace" font-size="28" font-weight="700" text-anchor="middle" fill="#111" filter="blur(0.6px)">${esc(text)}</text></svg>`;
@@ -615,7 +631,6 @@ function segOn(id, f) { document.querySelectorAll(`#${id} button[data-f]`).forEa
 
 // ---------------- Entrance QR code (opens the public live-slots page) ----------------
 // Why an input: the public site is a separate Vercel project on its own domain, so the operator enters it once.
-const QR_KEY = 'pa-public-site';
 function drawQR() {
   const base = $('qrBase').value.trim().replace(/\/+$/, '');
   const ok = /^https?:\/\/[^\s/]+/i.test(base);

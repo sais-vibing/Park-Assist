@@ -6,11 +6,10 @@
 :root {
   --amber: #FFEC00;            /* brand accent */
   --amber-2: #FFF200;
-  --s1: 8px; --s2: 16px; --s3: 24px; --s4: 32px; --s5: 40px; --s6: 48px; --s8: 64px;
+  --s1: 8px; --s2: 16px; --s3: 24px; --s4: 32px; --s5: 40px; --s6: 48px;
   --hair: rgba(242, 240, 233, .08);
   --hair-2: rgba(242, 240, 233, .14);
   --surface: #191c21;
-  --surface-3: #2a2e35;
   --r-card: 20px;
   --glow: 0 10px 28px -14px rgba(255, 236, 0, .55);
 }
@@ -18,7 +17,7 @@
 /* ---------- Type and numbers ---------- */
 h1, h2, h3, .v-title, .section-title, .panel-title { text-wrap: balance; }
 p { text-wrap: pretty; }
-.counter b, .queue-sum b, .cam-stats dd, table.sessions td, .chip, .updated, .tab-badge, .ocr, .adm-slot b, .card-meta { font-variant-numeric: tabular-nums; }
+.counter b, .queue-sum b, .cam-stats dd, table.sessions td, .chip, .tab-badge, .ocr, .adm-slot b, .card-meta { font-variant-numeric: tabular-nums; }
 .kicker { letter-spacing: .18em; }
 
 /* ---------- Controls: 44px targets, never wrap, instant press feedback ---------- */
@@ -142,6 +141,8 @@ table.sessions td[colspan] { text-align: center !important; padding: var(--s6) v
 .login .field { gap: var(--s1); }
 .login .input { min-height: 48px; }
 .login .btn { justify-self: stretch !important; min-height: 48px; }
+.login .login-title { font-size: 40px; }
+.login .login-sub { margin-top: -6px; }
 .input:user-invalid { border-color: var(--busy); }
 .input:user-invalid:focus { box-shadow: 0 0 0 3px rgba(239, 75, 82, .2); }
 .login-back { margin-top: var(--s3); }

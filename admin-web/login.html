@@ -23,13 +23,13 @@
 
 <main class="app">
   <form class="card login" id="loginForm" novalidate onsubmit="event.preventDefault()">
-    <h1 class="v-title" style="font-size:40px">Operator login</h1>
-    <p class="v-sub" style="margin-top:-6px">Staff only. Use the account you were invited with.</p>
+    <h1 class="v-title login-title">Operator login</h1>
+    <p class="v-sub login-sub">Staff only. Use the account you were invited with.</p>
     <label class="field">Email<input class="input" id="email" type="email" autocomplete="username" required inputmode="email" placeholder="you@college.edu"></label>
     <label class="field">Password<input class="input" id="password" type="password" autocomplete="current-password" required minlength="6" placeholder="••••••••"></label>
     <p class="form-msg" id="msg" role="alert" hidden></p>
-    <button class="btn btn-amber" id="submit" type="submit" style="justify-self:start">Sign in</button>
-    <button class="btn btn-ghost" id="previewBtn" type="button" hidden style="justify-self:start">Open local UI preview (sample data)</button>
+    <button class="btn btn-amber" id="submit" type="submit">Sign in</button>
+    <button class="btn btn-ghost" id="previewBtn" type="button" hidden>Open local UI preview (sample data)</button>
   </form>
   <p class="login-back"><a class="muted" href="/">← Back to Park Assist Operations</a></p>
 </main>

@@ -21,13 +21,18 @@ const state = {
   lastStatus: {},      // bay id -> last shown status (for the change flash)
 };
 
-// ---------------- Preview data (localhost only, no Supabase config yet) ----------------
+// ---------------- Fallback data (no Supabase config) ----------------
+// The EPCET lot used by both fallbacks: one facility and its 10 bays, A1–A5 then B1–B5.
+const EPCET = { id: 'epcet', name: 'EPCET', subtitle: 'East Point College of Engineering', city: 'Bengaluru', total_slots: 10, is_active: true };
+const epcetSlots = (statusAt) => ['A', 'B'].flatMap((r, ri) => [1, 2, 3, 4, 5].map((p) => ({
+  id: `${r}${p}`, facility_id: 'epcet', row_label: r, position: p, status: statusAt(ri * 5 + p - 1),
+})));
+
+// Preview: localhost only, sample data.
 function previewData() {
   const pattern = ['occupied', 'available', 'occupied', 'occupied', 'available', 'available', 'occupied', 'occupied', 'available', 'occupied'];
-  state.facilities = [{ id: 'epcet', name: 'EPCET', subtitle: 'East Point College of Engineering', city: 'Bengaluru', total_slots: 10, is_active: true }];
-  state.slots = ['A', 'B'].flatMap((r, ri) => [1, 2, 3, 4, 5].map((p) => ({
-    id: `${r}${p}`, facility_id: 'epcet', row_label: r, position: p, status: pattern[ri * 5 + p - 1],
-  })));
+  state.facilities = [{ ...EPCET }];
+  state.slots = epcetSlots((i) => pattern[i]);
   const beat = () => { state.heartbeats.slots = { role: 'slots', facility_id: 'epcet', is_active: true, last_seen_at: new Date().toISOString() }; };
   beat();
   setInterval(beat, 2000);
@@ -41,8 +46,8 @@ function previewData() {
 
 // Public host but no Supabase config yet: list the facility, show every bay as unknown, invent nothing.
 function offlineData() {
-  state.facilities = [{ id: 'epcet', name: 'EPCET', subtitle: 'East Point College of Engineering', city: 'Bengaluru', total_slots: 10, is_active: true }];
-  state.slots = ['A', 'B'].flatMap((r) => [1, 2, 3, 4, 5].map((p) => ({ id: `${r}${p}`, facility_id: 'epcet', row_label: r, position: p, status: 'unknown' })));
+  state.facilities = [{ ...EPCET }];
+  state.slots = epcetSlots(() => 'unknown');
   state.heartbeats = {};
 }
 
@@ -78,6 +83,8 @@ function subscribe() {
 
 // ---------------- Status logic ----------------
 // Why: a slot camera silent for more than 10 s means every bay is unknown. Never show a stale "available".
+// Preview and offline modes override every live/stale label; returns null in live mode.
+const byMode = (preview, offline) => (state.mode === 'preview' ? preview : state.mode === 'offline' ? offline : null);
 function slotsFresh(fid) {
   const hb = state.heartbeats.slots;
   return Boolean(hb && hb.facility_id === fid && isFresh(hb));
@@ -156,9 +163,8 @@ function renderSlots() {
   $('#cUnknown').textContent = c.unknown;
 
   const hb = state.heartbeats.slots;
-  $('#slUpdated').textContent = state.mode === 'preview' ? 'Preview data · localhost only'
-    : state.mode === 'offline' ? 'Live service not connected'
-      : live ? `Live · camera checked in ${ago(hb.last_seen_at)}` : 'Camera offline for over 10 s';
+  $('#slUpdated').textContent = byMode('Preview data · localhost only', 'Live service not connected')
+    ?? (live ? `Live · camera checked in ${ago(hb.last_seen_at)}` : 'Camera offline for over 10 s');
 
   // Nearest free slot to the entrance: the first available bay in A1–A5, then B1–B5. Only when the camera is live.
   const ordered = state.slots.filter((s) => s.facility_id === fac.id)
@@ -166,10 +172,11 @@ function renderSlots() {
   const rec = live ? ordered.find((s) => s.status === 'available') : null;
   const reco = $('#reco');
   reco.classList.toggle('none', !rec);
-  $('#recoSlot').textContent = rec ? rec.id : live ? 'FULL' : '?';
-  $('#recoText').innerHTML = rec ? `Nearest free slot to the entrance. Drive in and park at <b>${esc(rec.id)}</b>.`
-    : live ? 'No free slots right now. Try another parking area nearby.'
-      : 'The bay camera is not reporting, so we cannot recommend a slot right now.';
+  const [recoSlot, recoText] = rec ? [rec.id, `Nearest free slot to the entrance. Drive in and park at <b>${esc(rec.id)}</b>.`]
+    : live ? ['FULL', 'No free slots right now. Try another parking area nearby.']
+      : ['?', 'The bay camera is not reporting, so we cannot recommend a slot right now.'];
+  $('#recoSlot').textContent = recoSlot;
+  $('#recoText').innerHTML = recoText;
 
   // Rebuild the lot only when something visible changed.
   const key = ordered.map((s) => s.id + effective(s)).join('|') + (rec ? rec.id : '');
@@ -205,9 +212,8 @@ function renderChrome() {
   const chip = $('#liveChip');
   const fid = state.facilityId || state.facilities[0]?.id;
   const live = fid && slotsFresh(fid);
-  const [cls, text] = state.mode === 'preview' ? ['chip-demo', 'Preview']
-    : state.mode === 'offline' ? ['chip-off', 'Offline']
-      : live ? ['chip-live', 'Live'] : ['chip-off', 'Camera offline'];
+  const [cls, text] = byMode(['chip-demo', 'Preview'], ['chip-off', 'Offline'])
+    ?? (live ? ['chip-live', 'Live'] : ['chip-off', 'Camera offline']);
   chip.className = `chip ${cls}`;
   chip.innerHTML = `<i class="dot"></i>${text}`;
   const banner = $('#modeBanner');
