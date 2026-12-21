@@ -94,7 +94,6 @@ function ago(iso) {
   const sec = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
   return sec < 60 ? `${sec}s ago` : `${Math.round(sec / 60)} min ago`;
 }
-const directionsUrl = (f) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([f.subtitle || f.name, f.city].filter(Boolean).join(', '))}`;
 function badge(fid) {
   if (state.mode === 'preview') return '<span class="chip chip-demo"><i class="dot"></i>Preview data</span>';
   if (state.mode === 'offline') return '<span class="chip chip-off"><i class="dot"></i>Not connected</span>';
@@ -116,15 +115,15 @@ function renderDirectory() {
         <div>
           <div class="ac-name">${esc(f.name)}</div>
           <div class="ac-addr">${esc(f.subtitle)}${f.city ? ', ' + esc(f.city) : ''}</div>
-          <div style="margin-top:8px">${badge(f.id)}</div>
+          <div class="ac-badge">${badge(f.id)}</div>
         </div>
         <div class="ac-dist">${live ? c.available : '–'}<small>free now</small></div>
       </div>
       <div class="bar ${level}"><i style="width:${pct}%"></i></div>
       <div class="ac-meta"><span>${live ? `<b>${c.available}</b> free of ${total}` : `${total} slots · live count unavailable`}</span><span>${live && c.available === 0 ? 'Full' : live && c.available === 1 ? 'Last slot!' : ''}</span></div>
       <div class="ac-actions">
-        <a class="btn btn-amber" href="#slots/${encodeURIComponent(f.id)}">View slots</a>
-        <a class="btn btn-ghost" href="${directionsUrl(f)}" target="_blank" rel="noopener">Directions</a>
+        <a class="btn btn-amber" href="#slots/${encodeURIComponent(f.id)}">View slots
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
       </div>
     </article>`;
   }).join('') : '<p class="notfound">No parking area matches that search yet.</p>';
@@ -149,7 +148,6 @@ function renderSlots() {
   document.title = `${fac.name} · Live slots · Park Assist`;
   $('#slArea').textContent = fac.name;
   $('#slAddr').textContent = [fac.subtitle, fac.city].filter(Boolean).join(', ');
-  $('#slDir').href = directionsUrl(fac);
 
   const live = slotsFresh(fac.id);
   const c = counts(fac.id);

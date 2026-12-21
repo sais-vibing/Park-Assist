@@ -214,3 +214,25 @@ table.sessions tr.active td { background: rgba(34, 194, 122, .06); }
   .counter b { font-size: 36px; }
   .counter span { font-size: 11px; }
 }
+
+/* Directory card: one full-width primary action ("View slots").
+   Why the 760px column: on wide screens a full-width button would stretch across the whole page; the directory
+   reads as one focused column instead, matching the search field above it. */
+#v-near { max-width: 760px; margin-inline: auto; }
+.area-card { padding: 20px 22px; }
+.ac-badge { margin-top: 10px; }
+.area-card .bar { margin: 18px 0 8px; }
+.ac-meta { min-height: 20px; }
+.ac-actions { display: block; margin-top: 16px; }
+.ac-actions .btn {
+  width: 100%; justify-content: center; gap: 10px; padding: 14px 20px; font-size: 15px;
+  box-shadow: 0 10px 26px -14px rgba(245, 180, 0, .55);
+}
+.ac-actions .btn svg { width: 18px; height: 18px; transition: transform .25s ease; }
+.ac-actions .btn:hover { transform: translateY(-1px); box-shadow: 0 14px 32px -14px rgba(245, 180, 0, .75); }
+.ac-actions .btn:hover svg { transform: translateX(3px); }
+.ac-actions .btn:active { transform: translateY(0) scale(.99); }
+@media (max-width: 560px) {
+  .area-card { padding: 18px; }
+  .ac-actions .btn { padding: 13px 18px; }
+}
