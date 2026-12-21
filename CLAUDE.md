@@ -1,57 +1,80 @@
 # Park Assist: project rules (read first)
 
+Smart parking for the EPCET campus (Bengaluru): 10 bays, A1–A5 and B1–B5. Current state and next task: `MEMORY.md`.
+
 ## Architecture (hybrid, locked)
 | Folder | What | Runs on |
 |---|---|---|
 | `supabase/schema.sql` | Postgres tables, RLS, Realtime, private storage buckets. One idempotent file. | Supabase |
-| `customer-web/` | Public site: landing + `spaces.html` (directory and live bay map). Vanilla HTML/CSS/JS. | Vercel project #1 |
-| `admin-web/` | Operator site: landing, `login.html`, `dashboard.html` (map, 3-mode camera, sessions, review). | Vercel project #2 |
-| `backend/` | Step 3: FastAPI + OpenCV + YOLO + PaddleOCR. Placeholder README only for now. | Laptop / server |
-| `docs/brand_kit/` | Logos (SVG/PNG), `brand.json` (#000000, #FFEC00, #FFF200). | — |
+| `customer-web/` | Public site: landing + `spaces.html` (directory, live bay map, services). | Vercel project #1 |
+| `admin-web/` | Operator site: landing, `login.html`, `dashboard.html` (dashboard, camera, log, review). | Vercel project #2 |
+| `backend/` | FastAPI + OpenCV + YOLO + PaddleOCR workers. Finished; do not touch unless asked. | Laptop / server |
+| `docs/brand_kit/` | Logos, `brand.json` (#000000, #FFEC00, #FFF200). | — |
 
-The old single-server prototype (SQLite, `app/`, `workers/`) is preserved on branch `archive-v1`.
+- The two sites are **standalone Vercel deployments with separate Root Directories**. Each folder is self-contained
+  (`assets/`, `css/`, `js/`, `vendor/`, `api/config.js`, `vercel.json`). **Never use `../` imports across folders.**
+- Plain HTML/CSS/JS only. **No React, Vite, Tailwind or any build step.** supabase-js v2 from the jsDelivr CDN.
+- Do not edit `backend/`, `supabase/`, any `api/config.js` or `vercel.json` unless the user explicitly asks.
 
-## Simplicity
-- Plain HTML/CSS/JS. No React, no Tailwind, no build step. supabase-js v2 from the jsDelivr CDN.
-- Each site deploys alone, so each has its own `assets/`, `js/supa.js`, `js/car.js`, `api/config.js`, `vercel.json`.
-- Short functions, plain-English comments, a "why" comment on every critical rule.
+## Backend stack (for reference)
+FastAPI · OpenCV (`opencv-python-headless` only, never `opencv-python`) · Ultralytics YOLO `yolo26n.pt` (COCO cars)
++ `yolo26n-obb.pt` (overhead oriented boxes) · PaddleOCR English recogniser `en_PP-OCRv5_mobile_rec` · pytest suite
+in `backend/tests/` (60 tests). Service-role key lives only in the backend `.env`.
 
 ## Invariants (never break)
-1. **Public privacy:** `anon` may only `SELECT` `facilities`, `slots`, `camera_heartbeats`. Never plates, sessions,
-   review items or storage. `customer-web` never queries any other table and never links to the admin site.
-2. **Operators:** `authenticated` = operator with full access. Public sign-ups must stay **disabled** in Supabase Auth;
-   operators are invited.
-3. **Keys:** browsers only ever get `SUPABASE_URL` + `SUPABASE_PUBLISHABLE_KEY` via `/api/config`.
-   The service-role/secret key lives only in the backend `.env`. Never commit `.env` or any key.
-4. **Staleness:** slot camera heartbeat older than 10 s (or `is_active = false`) → every bay shows `unknown` to customers.
-   Re-checked every second on a timer, not only on Realtime events. Never show a stale `available`.
-5. **Server clock:** `slots.updated_at` and `camera_heartbeats.last_seen_at` are set by triggers (`now()`), not by browsers.
-6. **Time:** store `timestamptz` (UTC); show `Asia/Kolkata` (IST) to humans.
-7. **Plates:** keep `plate_raw` untouched; `plate_normalized` = uppercase without spaces/hyphens; never swap O/0 or I/1.
-   Uncertain reads go to `review_items`; the system never guesses.
-8. **Sessions:** one active session per plate (partial unique index); `event_uuid` unique (idempotent retries);
-   `exit_at >= entry_at`; `duration_seconds` is exact integer seconds.
-9. **Latest frame only:** the admin camera upserts one JPEG per role (`live-frames/epcet/<role>.jpg`) about once a second.
-   Nothing queues.
-10. **Local preview mode** (sample data, nothing saved) is allowed only on `localhost` when no Supabase config exists.
-11. **References:** `docs/references/` (third-party screenshots) is git-ignored. Do not copy fonts, images, video or copy
-    from the reference sites; only their layout/motion ideas. The "Parking Lot Monitoring System" is a concept reference
-    only: zero code copied.
-12. **Python (Step 3):** only `opencv-python-headless`, never `opencv-python`. No AI packages before Step 3.
+1. **Public privacy:** `anon` may only `SELECT` `facilities`, `slots`, `camera_heartbeats`. `customer-web` never queries
+   any other table, never shows plates and never links to the admin site.
+2. **Operators:** `authenticated` = invited operator with full access. Public sign-ups stay disabled.
+3. **Keys:** browsers only get `SUPABASE_URL` + `SUPABASE_PUBLISHABLE_KEY` via `/api/config`. Never commit `.env` or keys.
+4. **Staleness:** slot-camera heartbeat older than **10 s** (or `is_active = false`) → every bay is `unknown` to customers.
+   Re-checked on a **1-second timer**, not only on Realtime events. Never show a stale `available`.
+5. **Server clock:** `slots.updated_at` and `camera_heartbeats.last_seen_at` are set by DB triggers, not browsers.
+6. **Time:** store UTC (`timestamptz`, ISO-8601); display `Asia/Kolkata` (IST).
+7. **Plates (Indian rules):** keep `plate_raw` untouched; `plate_normalized` = uppercase without spaces/hyphens;
+   **never silently swap O/0 or I/1**. Uncertain reads go to `review_items`; the system never guesses.
+8. **Sessions:** one active session per plate; `event_uuid` unique; `exit_at >= entry_at`; exact integer `duration_seconds`.
+9. **Latest frame only:** one JPEG per camera role, overwritten about once a second. Nothing queues.
+10. **Local preview mode** (sample data, nothing saved) only on `localhost` when no Supabase config exists.
+11. **References:** `docs/references/` is git-ignored; take only layout/motion ideas from reference sites, never fonts,
+    images, video or copy.
+12. **Git-ignored, never stage:** `.env*`, `data/` (incl. `data/teammate_ui/`), `models/`, `*.pt`, `docs/references/`.
 
-## Research papers (design input, not proof of our accuracy)
-1. *Automated Parking Lot Management System Using Number Plate Recognition*, IEEE AREEV 2025.
-2. *Parking Occupancy Detection through Adaptive Multi-Sensor Camera-CNN Fusion*, IEEE Sensors Letters 2025.
-3. *Smart mobility infrastructure: improving campus parking efficiency in real time*, Scientific Reports 2026.
-4. *Smart parking systems: A comprehensive review of digitalization of parking services*, Green Energy and Intelligent Transportation 2026.
+## Live JS contracts (never break when editing UI)
+Restyle around these; keep every DOM id and `data-*` attribute the scripts read (see `MEMORY.md` for the id map).
+- `js/supa.js` (both sites): fetches `/api/config`, creates the Supabase client, exports `isFresh` (10 s rule).
+- **customer-web `js/spaces.js`:** loads `facilities`/`slots`/`camera_heartbeats`, Realtime channel on `slots` and
+  `camera_heartbeats`, 30 s safety refetch, 1 s render timer, search filter, hash routes `#near`, `#slots/<id>`,
+  `#services` (legacy `?id=epcet` still opens the map).
+- **admin-web `js/login.js`:** Supabase email/password sign-in, redirect if already signed in, localhost-only preview button.
+- **admin-web `js/dashboard.js`:**
+  - Route guard (no session → `login.html`), `onAuthStateChange`, sign-out.
+  - Realtime on `slots`, `camera_heartbeats`, `parking_sessions`, `review_items`.
+  - Manual bay override (`slots.status` = `available` | `occupied` | `unknown` only).
+  - 3-mode camera streamer: roles `entrance`, `slots`, `exit` → uploads `live-frames/epcet/{role}.jpg` (~1 fps,
+    centered 16:9 crop, long side ≤ 1280 px, JPEG 0.8) and upserts `camera_heartbeats`.
+  - **Auto-Detect Slots:** uploads the frame, then `live-frames/epcet/detect_slots_request.json` **with JPEG MIME**
+    (bucket only accepts `image/jpeg`); backend writes `slots.polygon`; 8 s timeout with fallback message.
+  - **Polygon Editor:** `Auto-Place 2×5 Grid`, draggable corners (pointer capture, `touch-action: none`), Reload, Save.
+    Coordinates are 0–1 fractions of the visible 16:9 frame.
+  - Sessions table (IST times, live durations), Review Queue (signed `plate-crops` URLs, approve/correct/resolve),
+    entrance QR (generate, download PNG, print via `vendor/qrcode.js`).
 
-## Open-source building blocks
-OpenCV · PaddleOCR · FastAPI · Ultralytics YOLO (Step 3 backend) · Supabase (DB/Auth/Realtime/Storage) ·
-Parking Lot Monitoring System (concept only, no code, repository not yet identified, licence unchecked).
+## Design system
+Teammate's UI (asphalt surfaces, Big Shoulders Display / Manrope / IBM Plex Mono, cards, chips, floating tab dock,
+Web Audio sounds) + `css/hig.css` per site (Apple-HIG layer: 8pt spacing, hairlines, translucent chrome, #FFEC00
+accent, tabular numbers, 44px no-wrap controls). Edit `hig.css` for layout polish; keep both copies in sync.
 
-## Workflow
-- Git: always `git -C C:\dev\Park-Assist ...` (the home folder above is a separate repo).
-- Before committing: `git diff --cached --name-only` must show no `.env`, no `docs/references/`, no keys
-  (grep staged files for `service_role`, `sb_secret`, `eyJ`).
-- Preview locally with `npx vercel dev` inside a site folder (runs `api/config.js`), or any static server
-  (then the site runs in preview mode).
+## Tooling rules
+- **Never call Context7** (it hangs). Use Context7-free knowledge or read local code.
+- Git: always `git -C C:\dev\Park-Assist ...`. Stage explicit paths only.
+- Before committing: `git diff --cached --name-only` shows no `.env`, `data/`, `models/`, `docs/references/`;
+  grep the staged diff for `service_role`, `sb_secret`, `eyJ` (must find nothing).
+- End commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Local preview: a static server per site folder whose `/api/config` returns `{}` (forces preview mode), or
+  `npx vercel dev` inside a site folder. Dashboard preview: open `login.html` → "Open local UI preview".
+- **Always stop temporary preview servers and close browser tabs before finishing.**
+- Her CSS sets `scroll-behavior: smooth`: use `scrollTo({ behavior: 'instant' })` when measuring layout in scripts.
+
+## Research papers (design input, not proof of accuracy)
+IEEE AREEV 2025 (plate recognition) · IEEE Sensors Letters 2025 (camera-CNN fusion) · Scientific Reports 2026
+(campus parking) · GEITS 2026 (smart parking review).
