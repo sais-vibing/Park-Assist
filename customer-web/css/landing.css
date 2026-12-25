@@ -48,7 +48,6 @@ body.is-loading { overflow: hidden; }
   position: fixed; top: 0; inset-inline: 0; z-index: 50; display: flex; align-items: center; justify-content: space-between;
   padding: 16px clamp(16px, 4vw, 40px); transition: background .3s, backdrop-filter .3s;
 }
-.nav.solid { background: rgba(21, 23, 27, .82); backdrop-filter: blur(12px); }
 .nav-logo { display: flex; align-items: center; font-weight: 800; font-size: 22px; letter-spacing: .04em; }
 .nav-links { display: flex; gap: 28px; font-size: 14px; font-weight: 600; color: #c9cdd3; }
 .nav-links a:hover { color: var(--amber); }
@@ -83,7 +82,7 @@ body.is-loading { overflow: hidden; }
 .hero-kicker { margin-bottom: 18px; }
 .hero-sub { font-size: clamp(18px, 2.4vw, 26px); margin: 22px 0 30px; color: #d7dade; }
 .hero-sub em { color: var(--amber); font-style: normal; font-weight: 800; }
-.hero-ctas { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.hero-ctas { display: flex; justify-content: center; flex-wrap: wrap; }
 .scroll-cue { position: absolute; bottom: 26px; left: 50%; translate: -50% 0; display: grid; justify-items: center; gap: 8px; font-size: 11px; letter-spacing: .3em; text-transform: uppercase; color: var(--muted); }
 .scroll-cue i { width: 2px; height: 38px; background: linear-gradient(var(--amber), transparent); animation: cue 1.8s ease-in-out infinite; transform-origin: top; }
 @keyframes cue { 0% { transform: scaleY(0); } 50% { transform: scaleY(1); } 100% { transform: scaleY(0); transform-origin: bottom; } }
@@ -152,14 +151,13 @@ body.is-loading { overflow: hidden; }
 
 /* ---------- sections ---------- */
 section.features, section.team { padding: clamp(80px, 12vw, 150px) 0 40px; }
-.section-title { font-size: clamp(44px, 7vw, 96px); font-weight: 900; line-height: .92; margin: 14px 0 40px; }
-.feat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.section-title { font-size: clamp(44px, 7vw, 96px); font-weight: 900; line-height: .92; }
+.feat-grid { display: grid; }
 .feat {
-  background: var(--asphalt-2); border: 1px solid #262a31; border-radius: 20px; padding: 26px;
   transition: transform .3s, border-color .3s; display: block;
 }
 .feat:hover { transform: translateY(-6px); border-color: var(--amber); }
-.feat-ic { width: 52px; height: 52px; border-radius: 14px; background: rgba(245, 180, 0, .12); display: grid; place-items: center; margin-bottom: 18px; }
+.feat-ic { width: 52px; height: 52px; border-radius: 14px; background: rgba(245, 180, 0, .12); display: grid; place-items: center; }
 .feat-ic svg { width: 26px; height: 26px; fill: none; stroke: var(--amber); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .feat h3 { font-family: var(--display); font-size: 28px; text-transform: uppercase; line-height: 1.05; }
 .feat h3 em { font-style: normal; font-size: 12px; font-family: var(--body); background: var(--amber); color: #15171b; padding: 3px 8px; border-radius: 99px; vertical-align: middle; letter-spacing: .08em; }
@@ -172,15 +170,15 @@ section.features, section.team { padding: clamp(80px, 12vw, 150px) 0 40px; }
 .mq-track i { font-style: normal; width: 1em; height: 1em; font-size: .55em; display: grid; place-items: center; background: var(--amber); color: #15171b; border-radius: .18em; }
 @keyframes mq { to { transform: translateX(-50%); } }
 
-.team-grid { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-.team-grid li { font-family: var(--display); font-size: clamp(22px, 2.2vw, 30px); font-weight: 800; text-transform: uppercase; padding: 22px; border-radius: 16px; background: var(--asphalt-2); border: 1px solid #262a31; }
-.team-guide { margin-top: 26px; color: #b8bdc6; }
+.team-grid { list-style: none; display: grid; }
+.team-grid li { font-family: var(--display); font-size: clamp(22px, 2.2vw, 30px); font-weight: 800; text-transform: uppercase; }
+.team-guide { color: #b8bdc6; }
 .team-guide b { color: var(--amber); }
 
 .cta { position: relative; text-align: center; padding: clamp(110px, 16vw, 200px) 20px; overflow: hidden; }
-.cta h2 { font-size: clamp(64px, 14vw, 200px); font-weight: 900; line-height: .9; margin-bottom: 30px; }
+.cta h2 { font-size: clamp(64px, 14vw, 200px); font-weight: 900; line-height: .9; }
 .cta-lines { position: absolute; inset: 0; z-index: -1; background: repeating-linear-gradient(90deg, transparent 0 140px, rgba(242, 240, 233, .07) 140px 144px); }
-.foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 26px 0 40px; border-top: 1px solid #262a31; font-size: 14px; }
+.foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; border-top: 1px solid #262a31; font-size: 14px; }
 /* Hidden "before" states apply only once landing.js has run (it adds .js), so content never stays invisible. */
 .js .reveal { opacity: 0; transform: translateY(40px); transition: opacity .8s ease, transform .8s cubic-bezier(.2,.8,.2,1); }
 .reveal.in { opacity: 1; transform: none; }
