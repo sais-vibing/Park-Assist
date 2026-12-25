@@ -22,9 +22,6 @@ if (!db) {
     });
   }
 } else {
-  const { data } = await db.auth.getSession();
-  if (data.session) location.replace('dashboard.html');
-
   $('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = $('email').value.trim();
@@ -32,7 +29,7 @@ if (!db) {
     if (!email || !password) return msg('Enter your email and password.');
     $('submit').disabled = true;
     $('submit').textContent = 'Signing in…';
-    const { error } = await db.auth.signInWithPassword({ email, password });
+    const { error } = await db.auth.signInWithPassword({ email, password }).catch((e) => ({ error: e }));
     if (error) {
       msg(error.message === 'Invalid login credentials' ? 'That email and password do not match an operator account.' : error.message);
       $('submit').disabled = false;
@@ -41,4 +38,7 @@ if (!db) {
     }
     location.replace('dashboard.html');
   });
+
+  const signedIn = await db.auth.getSession().then(({ data }) => data.session, () => null); // no answer: show the form
+  if (signedIn) location.replace('dashboard.html');
 }

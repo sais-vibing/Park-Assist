@@ -13,6 +13,7 @@ const legacyId = new URLSearchParams(location.search).get('id');
 const state = {
   db: null,            // Supabase client, or null in preview/offline mode
   mode: 'live',        // 'live' | 'preview' (localhost sample data) | 'offline' (public host, no config)
+  reached: false,      // the live service has answered at least once
   facilities: [],
   slots: [],           // { id, facility_id, row_label, position, status, updated_at }
   heartbeats: {},      // role -> { role, facility_id, last_seen_at, is_active }
@@ -60,9 +61,19 @@ async function loadLive() {
     db.from('camera_heartbeats').select('role,facility_id,last_seen_at,is_active'),
   ]);
   if (f.error || s.error || h.error) throw f.error || s.error || h.error;
+  // A Realtime event can overtake this answer: keep whichever row is newer.
+  const held = Object.fromEntries(state.slots.map((row) => [row.id, row]));
   state.facilities = f.data;
-  state.slots = s.data;
+  state.slots = s.data.map((row) => (Date.parse(held[row.id]?.updated_at) > Date.parse(row.updated_at) ? held[row.id] : row));
   state.heartbeats = Object.fromEntries(h.data.map((r) => [r.role, r]));
+  state.reached = true;
+}
+// Realtime brings the changes. Reading everything now and then covers a socket that dropped silently,
+// and a service that could not be reached when the page opened.
+async function keepLoading() {
+  try { await loadLive(); } catch { /* tried again below; old bays turn Unknown on their own */ }
+  render();
+  setTimeout(keepLoading, state.reached ? 30_000 : 15_000);
 }
 
 function subscribe() {
@@ -77,20 +88,19 @@ function subscribe() {
       if (row && row.role) { state.heartbeats[row.role] = row; render(); }
     })
     .subscribe();
-  // Safety net if the socket silently drops: refetch now and then.
-  setInterval(() => loadLive().then(render).catch(() => {}), 30_000);
 }
 
 // ---------------- Status logic ----------------
 // Why: a slot camera silent for more than 10 s means every bay is unknown. Never show a stale "available".
 // Preview and offline modes override every live/stale label; returns null in live mode.
 const byMode = (preview, offline) => (state.mode === 'preview' ? preview : state.mode === 'offline' ? offline : null);
+const LABEL = { available: 'free', occupied: 'occupied', unknown: 'unknown' };
 function slotsFresh(fid) {
   const hb = state.heartbeats.slots;
   return Boolean(hb && hb.facility_id === fid && isFresh(hb));
 }
 function effective(slot) {
-  return slotsFresh(slot.facility_id) ? slot.status : 'unknown';
+  return slotsFresh(slot.facility_id) && slot.status in LABEL ? slot.status : 'unknown';
 }
 function counts(fid) {
   const c = { available: 0, occupied: 0, unknown: 0, total: 0 };
@@ -107,33 +117,51 @@ function badge(fid) {
   return slotsFresh(fid) ? '<span class="chip chip-live"><i class="dot"></i>Live camera</span>' : '<span class="chip chip-off"><i class="dot"></i>Camera offline</span>';
 }
 
+const NO_ANSWER = 'Could not reach the live service. Trying again…';
+const waiting = () => state.mode === 'live' && !state.reached;
+
+// The page redraws every second. Untouched HTML stays in place, so a tap or the keyboard focus is never lost.
+const drawn = {};
+function setHtml(id, html) {
+  if (drawn[id] === html) return;
+  drawn[id] = html;
+  $(id).innerHTML = html;
+}
+
 // ---------------- Directory (#near) ----------------
-function renderDirectory() {
-  const q = $('#dirSearch').value.trim().toLowerCase();
-  const list = state.facilities.filter((f) => !q || `${f.name} ${f.subtitle} ${f.city}`.toLowerCase().includes(q));
-  $('#dirList').innerHTML = list.length ? list.map((f) => {
-    const c = counts(f.id);
-    const live = slotsFresh(f.id);
-    const total = f.total_slots || c.total;
-    const pct = live && total ? (c.available / total) * 100 : 0;
-    const level = !live ? 'off' : c.available === 0 ? 'full' : c.available / total <= 0.25 ? 'low' : 'free';
-    return `<article class="card area-card${f.id === state.facilityId ? ' sel' : ''}">
+// How full an area is. "Full" is a claim about every bay, so one unknown bay is enough not to make it.
+function areaLevel(c, total) {
+  if (c.available) return c.available / total <= 0.25 ? 'low' : 'free';
+  return c.occupied && !c.unknown ? 'full' : 'off';
+}
+function areaCard(f) {
+  const c = counts(f.id);
+  const total = f.total_slots || c.total;
+  const level = areaLevel(c, total);
+  const known = level !== 'off';
+  const note = level === 'full' ? 'Full' : c.available === 1 ? 'Last slot!' : '';
+  return `<article class="card area-card${f.id === state.facilityId ? ' sel' : ''}">
       <div class="ac-top">
         <div>
           <div class="ac-name">${esc(f.name)}</div>
-          <div class="ac-addr">${esc(f.subtitle)}${f.city ? ', ' + esc(f.city) : ''}</div>
+          <div class="ac-addr">${esc([f.subtitle, f.city].filter(Boolean).join(', '))}</div>
           <div class="ac-badge">${badge(f.id)}</div>
         </div>
-        <div class="ac-dist">${live ? c.available : '–'}<small>free now</small></div>
+        <div class="ac-dist">${known ? c.available : '–'}<small>free now</small></div>
       </div>
-      <div class="bar ${level}"><i style="width:${pct}%"></i></div>
-      <div class="ac-meta"><span>${live ? `<b>${c.available}</b> free of ${total}` : `${total} slots · live count unavailable`}</span><span>${live && c.available === 0 ? 'Full' : live && c.available === 1 ? 'Last slot!' : ''}</span></div>
+      <div class="bar ${level}"><i style="width:${known ? (c.available / total) * 100 : 0}%"></i></div>
+      <div class="ac-meta"><span>${known ? `<b>${c.available}</b> free of ${total}` : `${total} slots · live count unavailable`}</span><span>${note}</span></div>
       <div class="ac-actions">
         <a class="btn btn-amber" href="#slots/${encodeURIComponent(f.id)}">View slots
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
       </div>
     </article>`;
-  }).join('') : '<p class="notfound">No parking area matches that search yet.</p>';
+}
+function renderDirectory() {
+  const q = $('#dirSearch').value.trim().toLowerCase();
+  const list = state.facilities.filter((f) => [f.name, f.subtitle, f.city].join(' ').toLowerCase().includes(q));
+  setHtml('#dirList', list.map(areaCard).join('')
+    || `<p class="notfound">${waiting() ? NO_ANSWER : 'No parking area matches that search yet.'}</p>`);
 }
 
 // ---------------- Live slots (#slots/<id>) ----------------
@@ -141,70 +169,79 @@ const CAR_COLORS = ['#d9dde3', '#3e7bd6', '#f5b400', '#7a5af8', '#22b8cf', '#c27
 const carSvg = (c) => `<svg class="mini-car" viewBox="0 0 88 200" aria-hidden="true"><rect x="2" y="2" width="84" height="196" rx="30" fill="${c}" stroke="#15171b" stroke-width="3"/>
   <path d="M10 62 L18 38 Q44 26 70 38 L78 62 Z" fill="#1e2a38"/><rect x="12" y="68" width="64" height="74" rx="12" fill="#000" opacity=".15"/>
   <path d="M12 148 L76 148 L70 170 Q44 178 18 170 Z" fill="#1e2a38"/></svg>`;
-const LABEL = { available: 'free', occupied: 'occupied', unknown: 'unknown' };
 let lotKey = '';
 
+function showCounters(c) {
+  $('#cFree').textContent = c?.available ?? '–';
+  $('#cBusy').textContent = c?.occupied ?? '–';
+  $('#cUnknown').textContent = c?.unknown ?? '–';
+}
+function showMessage(text) {
+  $('#lotMsg').hidden = !text;
+  $('#lotMsg').textContent = text;
+}
+function renderNoArea() {
+  $('#slArea').textContent = 'Parking';
+  $('#slAddr').textContent = $('#slUpdated').textContent = '';
+  $('#reco').hidden = true;
+  showCounters(null);
+  showMessage('');
+  lotKey = '';
+  $('#lot').innerHTML = `<p class="notfound">${waiting() ? NO_ANSWER : 'This parking area is not available. Go back to see all parking spaces.'}</p>`;
+}
+function renderReco(rec, live, c) {
+  const [slot, text] = rec ? [rec.id, `Nearest free slot to the entrance. Drive in and park at <b>${esc(rec.id)}</b>.`]
+    : !live ? ['?', 'The bay camera is not reporting, so we cannot recommend a slot right now.']
+      : c.unknown || !c.total ? ['?', 'No slot is known to be free right now, but some could not be checked.']
+        : ['FULL', 'No free slots right now. Try another parking area nearby.'];
+  $('#reco').hidden = false;
+  $('#reco').classList.toggle('none', !rec);
+  $('#recoSlot').textContent = slot;
+  setHtml('#recoText', text);
+}
+// Rebuild the lot only when something visible changed.
+function renderLot(bays, rec) {
+  const key = bays.map((s) => s.id + effective(s)).join('|') + (rec ? rec.id : '');
+  if (key === lotKey) return;
+  const first = lotKey === '';
+  lotKey = key;
+  let changed = false;
+  const bay = (s) => {
+    const st = effective(s);
+    const prev = state.lastStatus[s.id];
+    const flash = prev && prev !== st;
+    if (flash) changed = true;
+    state.lastStatus[s.id] = st;
+    const cls = [LABEL[st], s === rec ? 'rec' : '', flash ? 'flash' : '', flash && st === 'occupied' ? 'enter' : ''].join(' ');
+    const inner = st === 'occupied' ? carSvg(CAR_COLORS[(s.position * 3 + (s.row_label === 'B' ? 1 : 0)) % CAR_COLORS.length])
+      : `<span class="p">${st === 'unknown' ? '?' : 'P'}</span>`;
+    return `<div class="bay ${cls}" role="img" aria-label="Bay ${esc(s.id)}: ${LABEL[st]}">${inner}<span class="code">${esc(s.id)}</span></div>`;
+  };
+  const row = (label) => bays.filter((s) => s.row_label === label).map(bay).join('');
+  $('#lot').innerHTML = `<div class="lot-row top">${row('A')}</div><div class="lot-lane">ENTRY →</div><div class="lot-row bottom">${row('B')}</div>`;
+  if (changed && !first) sound('ping');
+}
 function renderSlots() {
   const fac = state.facilities.find((f) => f.id === state.facilityId);
-  if (!fac) {
-    $('#slArea').textContent = 'Parking';
-    $('#lot').innerHTML = '<p class="notfound">This parking area is not available. Go back to see all parking spaces.</p>';
-    $('#lotMsg').hidden = true;
-    return;
-  }
+  if (!fac) return renderNoArea();
   document.title = `${fac.name} · Live slots · Park Assist`;
   $('#slArea').textContent = fac.name;
   $('#slAddr').textContent = [fac.subtitle, fac.city].filter(Boolean).join(', ');
 
   const live = slotsFresh(fac.id);
   const c = counts(fac.id);
-  $('#cFree').textContent = c.available;
-  $('#cBusy').textContent = c.occupied;
-  $('#cUnknown').textContent = c.unknown;
-
-  const hb = state.heartbeats.slots;
+  showCounters(c);
   $('#slUpdated').textContent = byMode('Preview data · localhost only', 'Live service not connected')
-    ?? (live ? `Live · camera checked in ${ago(hb.last_seen_at)}` : 'Camera offline for over 10 s');
+    ?? (live ? `Live · camera checked in ${ago(state.heartbeats.slots.last_seen_at)}` : 'Camera offline for over 10 s');
 
-  // Nearest free slot to the entrance: the first available bay in A1–A5, then B1–B5. Only when the camera is live.
-  const ordered = state.slots.filter((s) => s.facility_id === fac.id)
+  const bays = state.slots.filter((s) => s.facility_id === fac.id)
     .sort((a, b) => a.row_label.localeCompare(b.row_label) || a.position - b.position);
-  const rec = live ? ordered.find((s) => s.status === 'available') : null;
-  const reco = $('#reco');
-  reco.classList.toggle('none', !rec);
-  const [recoSlot, recoText] = rec ? [rec.id, `Nearest free slot to the entrance. Drive in and park at <b>${esc(rec.id)}</b>.`]
-    : live ? ['FULL', 'No free slots right now. Try another parking area nearby.']
-      : ['?', 'The bay camera is not reporting, so we cannot recommend a slot right now.'];
-  $('#recoSlot').textContent = recoSlot;
-  $('#recoText').innerHTML = recoText;
-
-  // Rebuild the lot only when something visible changed.
-  const key = ordered.map((s) => s.id + effective(s)).join('|') + (rec ? rec.id : '');
-  if (key !== lotKey) {
-    const first = lotKey === '';
-    lotKey = key;
-    let changed = false;
-    const bay = (s) => {
-      const st = effective(s);
-      const prev = state.lastStatus[s.id];
-      const flash = prev && prev !== st;
-      if (flash) changed = true;
-      const cls = [LABEL[st], rec && s.id === rec.id ? 'rec' : '', flash ? 'flash' : '', prev && prev !== 'occupied' && st === 'occupied' ? 'enter' : ''].join(' ');
-      const inner = st === 'occupied' ? carSvg(CAR_COLORS[(s.position * 3 + (s.row_label === 'B' ? 1 : 0)) % CAR_COLORS.length])
-        : st === 'unknown' ? '<span class="p">?</span>' : '<span class="p">P</span>';
-      state.lastStatus[s.id] = st;
-      return `<div class="bay ${cls}" role="img" aria-label="Bay ${s.id}: ${LABEL[st]}">${inner}<span class="code">${s.id}</span></div>`;
-    };
-    const rowA = ordered.filter((s) => s.row_label === 'A').map(bay).join('');
-    const rowB = ordered.filter((s) => s.row_label === 'B').map(bay).join('');
-    $('#lot').innerHTML = `<div class="lot-row top">${rowA}</div><div class="lot-lane">ENTRY →</div><div class="lot-row bottom">${rowB}</div>`;
-    if (changed && !first) sound('ping');
-  }
-
-  $('#lotMsg').hidden = live || state.mode === 'preview';
-  $('#lotMsg').textContent = state.mode === 'offline'
-    ? 'Live data is not connected yet, so every slot shows Unknown instead of guessing.'
-    : 'The bay camera is not reporting right now, so we show every slot as Unknown instead of guessing.';
+  // Nearest free slot to the entrance: the first available bay in A1–A5, then B1–B5. Only when the camera is live.
+  const rec = bays.find((s) => effective(s) === 'available');
+  renderReco(rec, live, c);
+  renderLot(bays, rec);
+  showMessage(live ? '' : byMode('', 'Live data is not connected yet, so every slot shows Unknown instead of guessing.')
+    ?? 'The bay camera is not reporting right now, so we show every slot as Unknown instead of guessing.');
 }
 
 // ---------------- Chrome: live chip and banner ----------------
@@ -213,9 +250,9 @@ function renderChrome() {
   const fid = state.facilityId || state.facilities[0]?.id;
   const live = fid && slotsFresh(fid);
   const [cls, text] = byMode(['chip-demo', 'Preview'], ['chip-off', 'Offline'])
-    ?? (live ? ['chip-live', 'Live'] : ['chip-off', 'Camera offline']);
+    ?? (waiting() ? ['chip-off', 'No connection'] : live ? ['chip-live', 'Live'] : ['chip-off', 'Camera offline']);
   chip.className = `chip ${cls}`;
-  chip.innerHTML = `<i class="dot"></i>${text}`;
+  setHtml('#liveChip', `<i class="dot"></i>${text}`);
   const banner = $('#modeBanner');
   document.body.classList.toggle('demo', state.mode !== 'live');
   banner.textContent = state.mode === 'preview'
@@ -233,7 +270,7 @@ function render() {
 function route() {
   const [v, id] = (location.hash.slice(1) || (state.facilityId && legacyId ? 'slots' : 'near')).split('/');
   const view = ['near', 'slots', 'services'].includes(v) ? v : 'near';
-  if (id) state.facilityId = decodeURIComponent(id);
+  if (id) { try { state.facilityId = decodeURIComponent(id); } catch { /* a damaged link: keep the current area */ } }
   if (view === 'slots' && !state.facilityId) state.facilityId = state.facilities[0]?.id || 'epcet';
   if (view === 'slots') { lotKey = ''; state.lastStatus = {}; }
   state.view = view;
@@ -246,20 +283,15 @@ function route() {
 }
 
 // ---------------- Boot ----------------
-(async function boot() {
+async function boot() {
   addEventListener('hashchange', route);
   $('#dirSearch').addEventListener('input', renderDirectory);
   $$('.tab, .btn').forEach((b) => b.addEventListener('pointerdown', () => sound('click')));
 
   state.db = await connect();
   if (state.db) {
-    try { await loadLive(); subscribe(); }
-    catch {
-      state.facilities = [];
-      $('#lotMsg').hidden = false;
-      $('#lotMsg').textContent = 'Could not reach the live service. Retrying…';
-      setTimeout(() => location.reload(), 15_000);
-    }
+    subscribe();
+    await keepLoading();
   } else if (isLocalhost) {
     state.mode = 'preview';
     previewData();
@@ -269,4 +301,5 @@ function route() {
   }
   route();
   setInterval(render, 1000); // staleness must flip to Unknown even when no events arrive
-})();
+}
+boot();

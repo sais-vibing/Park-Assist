@@ -15,14 +15,22 @@ function loadScript(src) {
   });
 }
 
+// A phone on a weak network often loses the first request; without another try the page would stay disconnected.
+async function withRetry(task) {
+  for (const wait of [500, 2000]) {
+    try { return await task(); } catch { await new Promise((r) => setTimeout(r, wait)); }
+  }
+  return task();
+}
+
 export async function connect() {
   if (location.protocol === 'file:') return null;
   try {
-    const res = await fetch('/api/config', { cache: 'no-store' });
+    const res = await withRetry(() => fetch('/api/config', { cache: 'no-store' }));
     if (!res.ok || !(res.headers.get('content-type') || '').includes('json')) return null;
     const cfg = await res.json();
     if (!cfg.SUPABASE_URL || !cfg.SUPABASE_PUBLISHABLE_KEY) return null;
-    await loadScript(SUPABASE_CDN);
+    await withRetry(() => loadScript(SUPABASE_CDN));
     return window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_PUBLISHABLE_KEY, {
       auth: { persistSession: true, autoRefreshToken: true },
     });

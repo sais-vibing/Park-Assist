@@ -6,9 +6,12 @@ import { connect, previewAllowed, PREVIEW_KEY, isFresh } from './supa.js';
 const FAC = 'epcet';
 const ROLES = { entrance: 'Entry', slots: 'Slots', exit: 'Exit' };
 const QR_KEY = 'pa-public-site'; // localStorage: the public site address typed once for the entrance QR
-const DIRECT_KEY = 'pa-direct-url'; // localStorage: optional Fast Direct URL of the backend (Camera tab)
+const DIRECT_KEY = 'pa-direct-url'; // localStorage: optional Local Backend URL (Camera tab)
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// localStorage throws when the browser blocks site data; the dashboard must still work then.
+const remembered = (key) => { try { return localStorage.getItem(key) || ''; } catch { return ''; } };
+const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* typed again next time */ } };
 const normPlate = (p) => String(p || '').toUpperCase().replace(/[\s-]/g, ''); // never swaps O/0 or I/1
 
 const S = {
@@ -22,8 +25,10 @@ const S = {
 
 // ---------------- Formatting (stored UTC, shown IST) ----------------
 const istFmt = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-const fmtIST = (iso) => (iso ? istFmt.format(new Date(iso)) : '—');
+const nowIST = () => istFmt.format(new Date());
+const fmtIST = (iso) => (Number.isFinite(Date.parse(iso)) ? istFmt.format(new Date(iso)) : '—');
 function fmtDur(sec) {
+  if (!Number.isFinite(sec)) return '—';
   sec = Math.max(0, Math.floor(sec));
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
   const p = (n) => String(n).padStart(2, '0');
@@ -39,21 +44,35 @@ function toast(text, err = false) {
 const sound = (name) => { try { window.Sound?.[name]?.(); } catch { /* sound is optional */ } };
 
 // ---------------- Data ----------------
+async function rows(query) {
+  const { data, error } = await query;
+  if (error) throw error;
+  return data || [];
+}
+const table = (name) => S.db.from(name).select('*').eq('facility_id', FAC);
 async function loadSlots() {
-  const { data, error } = await S.db.from('slots').select('*').eq('facility_id', FAC).order('row_label').order('position');
-  if (error) throw error; S.slots = data; S.saved = Object.fromEntries(data.map((s) => [s.id, s.status]));
+  S.slots = await rows(table('slots').order('row_label').order('position'));
+  S.saved = Object.fromEntries(S.slots.map((s) => [s.id, s.status]));
 }
-async function loadHeartbeats() {
-  const { data, error } = await S.db.from('camera_heartbeats').select('*').eq('facility_id', FAC);
-  if (error) throw error; S.hb = Object.fromEntries(data.map((r) => [r.role, r]));
+async function loadHeartbeats() { (await rows(table('camera_heartbeats'))).forEach(takeHeartbeat); }
+async function loadSessions() { S.sessions = await rows(table('parking_sessions').order('entry_at', { ascending: false }).limit(500)); }
+async function loadReviews() { S.reviews = await rows(table('review_items').order('created_at', { ascending: false }).limit(300)); }
+
+function takeHeartbeat(row) {
+  // The last "alive" can come back just after Stop was pressed here: it is older than the Stop.
+  if (row.is_active && performance.now() < (cam.endedUntil[row.role] || 0)) return;
+  S.hb[row.role] = row;
 }
-async function loadSessions() {
-  const { data, error } = await S.db.from('parking_sessions').select('*').eq('facility_id', FAC).order('entry_at', { ascending: false }).limit(500);
-  if (error) throw error; S.sessions = data;
+// While the slot camera is off, what is stored about the bays is old news (see watchSlotCamera).
+async function refreshSlots() {
+  await loadSlots();
+  if (S.slotsLive) renderParking(); else blankSlots();
 }
-async function loadReviews() {
-  const { data, error } = await S.db.from('review_items').select('*').eq('facility_id', FAC).order('created_at', { ascending: false }).limit(300);
-  if (error) throw error; S.reviews = data;
+// Events sent while the socket was down (laptop asleep, phone in a pocket) never arrive: read everything again.
+async function catchUp() {
+  await Promise.all([loadHeartbeats(), loadSessions(), loadReviews()]);
+  renderHeartbeats(); renderSessions(); renderReviews();
+  if (S.slotsLive || !S.slots.length) await refreshSlots(); // camera off: keep bays that were set by hand
 }
 
 // A Realtime event already carries the whole row: show it at once instead of asking for the table again (~0.5 s).
@@ -62,7 +81,10 @@ function merge(list, row) {
   if (i >= 0) list[i] = row; else list.unshift(row); // lists are newest first
 }
 const debounced = {};
-function later(key, fn) { clearTimeout(debounced[key]); debounced[key] = setTimeout(fn, 250); }
+function reloadSoon(key, load, render) {
+  clearTimeout(debounced[key]);
+  debounced[key] = setTimeout(() => load().then(render).catch(() => { /* the next event or reconnect tries again */ }), 250);
+}
 
 function subscribe() {
   S.db.channel('ops-live')
@@ -77,18 +99,15 @@ function subscribe() {
       renderParking();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'camera_heartbeats' }, ({ new: row }) => {
-      if (!row?.role) return;
-      // The last "alive" can come back just after Stop was pressed here: it is older than the Stop.
-      if (row.is_active && row.role === cam.endedRole && performance.now() < cam.endedUntil) return;
-      S.hb[row.role] = row; renderHeartbeats();
+      if (row?.role) { takeHeartbeat(row); renderHeartbeats(); }
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'parking_sessions' }, ({ new: row }) => {
-      if (row?.id) { merge(S.sessions, row); renderSessions(); } else later('s', () => loadSessions().then(renderSessions));
+      if (row?.id) { merge(S.sessions, row); renderSessions(); } else reloadSoon('sessions', loadSessions, renderSessions);
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'review_items' }, ({ new: row }) => {
-      if (row?.id) { merge(S.reviews, row); renderReviews(); } else later('r', () => loadReviews().then(renderReviews));
+      if (row?.id) { merge(S.reviews, row); renderReviews(); } else reloadSoon('reviews', loadReviews, renderReviews);
     })
-    .subscribe();
+    .subscribe((status) => { if (status === 'SUBSCRIBED') catchUp().catch(() => { /* the next reconnect tries again */ }); });
 }
 
 // ---------------- Preview data (localhost only, nothing saved) ----------------
@@ -145,18 +164,23 @@ function setView(v, push = true) {
 const LABEL = { available: 'free', occupied: 'occupied', unknown: 'unknown' };
 // Bay button text: [long label, short label for narrow screens].
 const STATUS_TEXT = { available: ['Free', 'Free'], occupied: ['Occupied', 'Taken'], unknown: ['Unknown', '?'] };
-const istDay = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' });
+const istDay = (iso) => (Number.isFinite(Date.parse(iso)) ? dayFmt.format(new Date(iso)) : '');
+function showKpi(id, value) { // null: not known, shown as a grey dash
+  $(id).textContent = value ?? '—';
+  $(id).classList.toggle('none', value == null);
+}
 function renderStats() {
-  const total = S.slots.length;
   const free = S.slots.filter((s) => s.status === 'available').length;
-  const occ = S.slots.filter((s) => s.status === 'occupied').length;
-  const known = free + occ > 0; // no bay known: show a dash, because 0 and 0% would be claims
-  const today = istDay(new Date());
+  const taken = S.slots.filter((s) => s.status === 'occupied').length;
+  const known = free + taken, unknown = S.slots.length - known;
+  const today = istDay(new Date().toISOString());
   $('sInside').textContent = S.sessions.filter((s) => s.status === 'active').length;
-  ['sFree', 'sOcc'].forEach((id) => $(id).classList.toggle('none', !known));
-  $('sFree').textContent = known ? free : '—';
-  $('sToday').textContent = S.sessions.filter((s) => s.entry_at && istDay(new Date(s.entry_at)) === today).length;
-  $('sOcc').textContent = known ? `${Math.round((occ / total) * 100)}%` : '—';
+  $('sToday').textContent = S.sessions.filter((s) => istDay(s.entry_at) === today).length;
+  // An unknown bay is neither free nor taken. "0 free" is a claim about every bay, so it needs every bay known;
+  // the occupancy is the share of the known bays, and says nothing while most bays are unknown.
+  showKpi('sFree', free || (known && !unknown) ? free : null);
+  showKpi('sOcc', known > unknown ? `${Math.round((taken / known) * 100)}%` : null);
 }
 let slotKey = '';
 function renderParking() {
@@ -178,15 +202,17 @@ function renderParking() {
 }
 
 async function setSlotStatus(id, status) {
-  const slot = S.slots.find((s) => s.id === id);
-  if (!slot) return;
-  const prev = slot.status;
-  slot.status = status;
+  const find = () => S.slots.find((s) => s.id === id); // looked up again later: Realtime may replace the row meanwhile
+  const before = find()?.status;
+  if (!before) return;
+  find().status = status;
   renderParking();
   if (S.preview) return toast(`${id} set to ${status} (preview, not saved)`);
   const { error } = await S.db.from('slots').update({ status }).eq('id', id);
-  if (error) { slot.status = prev; renderParking(); return toast(`Could not update ${id}: ${error.message}`); }
-  toast(`${id} set to ${status}`);
+  if (!error) return toast(`${id} set to ${status}`);
+  if (find()?.status === status) find().status = before;
+  renderParking();
+  toast(`Could not update ${id}: ${error.message}`, true);
 }
 
 // ---- Slot camera off or silent: every bay turns unknown ----
@@ -203,7 +229,7 @@ function watchSlotCamera() {
   S.slotsLive = live;
   if (!live) return blankSlots();
   // Back again: the worker writes only bays that change, so read what is stored instead of waiting for it.
-  if (back && S.db) loadSlots().then(() => (S.slotsLive ? renderParking() : blankSlots())).catch(() => { /* Realtime still updates the bays */ });
+  if (back && S.db) refreshSlots().catch(() => { /* Realtime still updates the bays */ });
 }
 // Stop was pressed on this device: blank the tiles now, and the stored rows (one request) for every other screen.
 function slotCameraStopped() {
@@ -228,10 +254,11 @@ function renderHeartbeats() {
 
 // ---------------- Camera (3 modes) ----------------
 const cam = {
-  stream: null, role: '', streaming: false, run: 0, frames: 0, deviceId: '',
+  stream: null, wanted: false, opening: 0, // wanted: open or opening; opening: counts openCam() calls
+  role: '', streaming: false, run: 0, frames: 0, deviceId: '',
   beats: Promise.resolve(), beatAt: -Infinity, // last heartbeat, on the performance.now() clock
   direct: '', directRetryAt: 0,
-  endedRole: '', endedUntil: 0, // just stopped here: ignore its late "alive" echoes until then (performance.now())
+  endedUntil: {}, // role -> just stopped here: ignore its late "alive" echoes until then (performance.now())
   slotsReset: Promise.resolve(),
 };
 const video = $('video');
@@ -248,17 +275,31 @@ async function listDevices() {
 
 async function openCam() {
   if (!navigator.mediaDevices?.getUserMedia) return toast('Camera needs HTTPS (or localhost) and a supported browser.');
-  closeTracks();
+  const turn = ++cam.opening; // another device, Close or leaving the page makes this call void
+  cam.wanted = true;
+  $('openCam').disabled = true;
+  stopTracks(cam.stream); // a phone opens only one camera at a time
+  cam.stream = null;
   const pick = cam.deviceId ? { deviceId: { exact: cam.deviceId } } : { facingMode: { ideal: 'environment' } };
+  let stream;
   try {
-    cam.stream = await navigator.mediaDevices.getUserMedia({ video: { ...pick, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { ...pick, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
   } catch (e) {
-    return toast(e.name === 'NotAllowedError' ? 'Camera permission was denied.' : `Could not open camera: ${e.message}`);
+    if (turn !== cam.opening) return;
+    closeCam(); // also ends a stream that was running on the previous device
+    return toast(e.name === 'NotAllowedError' ? 'Camera permission was denied.' : `Could not open camera: ${e.message}`, true);
   }
-  video.srcObject = cam.stream;
+  if (turn !== cam.opening) return stopTracks(stream);
+  stream.getVideoTracks().forEach((t) => t.addEventListener('ended', () => {
+    if (cam.stream !== stream) return;
+    closeCam();
+    toast('The camera was disconnected.', true);
+  }));
+  cam.stream = stream;
+  video.srcObject = stream;
   $('stageEmpty').hidden = true;
-  $('openCam').disabled = true; $('closeCam').disabled = false; $('streamBtn').disabled = false;
-  $('sStatus').textContent = 'Camera open';
+  $('closeCam').disabled = false; $('streamBtn').disabled = false;
+  if (!cam.streaming) $('sStatus').textContent = 'Camera open';
   listDevices();
 }
 // What you see is what is uploaded: the stage is always 16:9, the <video> fills it with a centered cover crop,
@@ -284,20 +325,32 @@ video.addEventListener('loadedmetadata', () => {
   $('sRes').textContent = Math.round(c.sw) === video.videoWidth && Math.round(c.sh) === video.videoHeight ? native : `${native} → 16:9 crop ${Math.round(c.sw)} × ${Math.round(c.sh)}`;
   renderPoly();
 });
-function closeTracks() { cam.stream?.getTracks().forEach((t) => t.stop()); cam.stream = null; }
+function stopTracks(stream) { stream?.getTracks().forEach((t) => t.stop()); }
 function closeCam() {
+  cam.opening++;
+  cam.wanted = false;
   stopStreaming();
-  closeTracks();
+  stopTracks(cam.stream);
+  cam.stream = null;
   video.srcObject = null;
   $('stageEmpty').hidden = false;
   $('openCam').disabled = false; $('closeCam').disabled = true; $('streamBtn').disabled = true;
   $('sStatus').textContent = 'Idle'; $('sRes').textContent = '—';
 }
+// A camera that was unplugged, muted by the phone (a call, a locked screen) or paused keeps showing its last picture.
+// Sending that would keep old bays alive, so nothing is sent and the camera counts as silent after 10 s.
+function hasLivePicture() {
+  const track = cam.stream?.getVideoTracks()[0];
+  if (track?.readyState !== 'live' || track.muted || video.readyState < 2) return false;
+  const playing = !video.paused;
+  if (!playing) video.play().catch(() => { /* tried again before the next frame */ });
+  return playing;
+}
 
 async function heartbeat(role, active) {
   const row = { role, facility_id: FAC, source_type: sourceType(), is_active: active, last_seen_at: new Date().toISOString() };
   if (S.preview) { S.hb[role] = { ...S.hb[role], ...row }; renderHeartbeats(); return; }
-  const { error } = await S.db.from('camera_heartbeats').upsert(row, { onConflict: 'role' });
+  const { error } = await S.db.from('camera_heartbeats').upsert(row, { onConflict: 'role' }).abortSignal(timeLimit(BEAT_TIMEOUT));
   if (error) throw error;
 }
 // Heartbeats run beside the uploads, never in front of them. They are chained so that a late "alive" can never
@@ -318,9 +371,16 @@ const ERROR_GAP = 1000;      // ms before trying again after a failed upload
 const BEAT_EVERY = 3000;     // ms; customers treat a camera as offline after 10 s
 const DIRECT_RETRY = 5000;   // ms on the Supabase path after a failed direct push
 const DIRECT_TIMEOUT = 2500;
+const BEAT_TIMEOUT = 5000;   // ms; heartbeats are chained, so one that hangs would hold up all later ones
+const UPLOAD_TIMEOUT = 8000; // ms; a lost connection can otherwise stall the stream for minutes
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function timeLimit(ms) { // AbortSignal.timeout() is missing in older phone browsers
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(new Error(`no answer within ${ms / 1000} s`)), ms);
+  return stop.signal;
+}
 
-// Optional "Fast Direct URL": https only, or this very machine. Anything else would send the sign-in token in the clear.
+// Optional "Local Backend URL": https only, or this very machine. Anything else would send the sign-in token in the clear.
 function directBase(text) {
   try {
     const url = new URL(text.trim());
@@ -331,64 +391,75 @@ function directBase(text) {
 async function pushDirect(role, blob) {
   const { data } = await S.db.auth.getSession();
   const res = await fetch(`${cam.direct}/api/v1/ingest/${role}`, {
-    method: 'POST', body: blob, signal: AbortSignal.timeout(DIRECT_TIMEOUT),
+    method: 'POST', body: blob, signal: timeLimit(DIRECT_TIMEOUT),
     headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${data.session?.access_token || ''}` },
   });
   if (!res.ok) throw new Error(`backend answered ${res.status}`);
 }
-async function uploadToStorage(role, blob) {
-  const { error } = await S.db.storage.from('live-frames').upload(`${FAC}/${role}.jpg`, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
+async function uploadToStorage(path, blob) {
+  const upload = S.db.storage.from('live-frames').upload(`${FAC}/${path}`, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
+  const { error } = await Promise.race([upload, sleep(UPLOAD_TIMEOUT).then(() => ({ error: new Error('no answer from Supabase Storage') }))]);
   if (error) throw error;
 }
+// The visible 16:9 crop as a JPEG, so that polygons line up with what the operator sees.
+async function grabJpeg(target, side, quality) {
+  drawCropped(target, side);
+  const blob = await new Promise((r) => target.toBlob(r, 'image/jpeg', quality));
+  if (!blob) throw new Error('the browser could not encode the picture');
+  return blob;
+}
 
-// Send ONLY the newest frame: straight to the backend when a Fast Direct URL is set and answers, else to Supabase
-// Storage (one file per role, overwritten). Returns how long to rest before the next one.
+const isCurrent = (run) => cam.streaming && cam.run === run; // false once stopped or restarted
+// Straight to the backend when a Local Backend URL is set and answers, else to Supabase Storage (one file per role,
+// overwritten). Returns the way it went.
+async function deliver(role, blob, run) {
+  if (S.preview) return 'preview';
+  if (cam.direct && performance.now() >= cam.directRetryAt) {
+    try {
+      await pushDirect(role, blob);
+      setDirectState('Pushing straight to the backend.');
+      return 'direct';
+    } catch (e) {
+      cam.directRetryAt = performance.now() + DIRECT_RETRY;
+      setDirectState(`Direct push failed (${e.message || e}). Using Supabase, trying again in 5 s.`);
+    }
+  }
+  if (isCurrent(run)) await uploadToStorage(`${role}.jpg`, blob);
+  return 'storage';
+}
+// Send ONLY the newest frame. Returns how long to rest before the next one.
+const SENT = { preview: 'Streaming (preview: not uploaded)', direct: 'Streaming (direct)', storage: 'Streaming' };
 async function sendFrame(run) {
   const { role } = cam;
-  const live = () => cam.streaming && cam.run === run; // false once stopped or restarted while we were waiting
   const started = performance.now();
-  // The frame is the same centered 16:9 crop the operator sees, so polygons line up with it.
-  drawCropped(canvas, FRAME[role].side);
-  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', FRAME[role].quality));
-  let direct = false;
-  if (!S.preview) {
-    if (cam.direct && performance.now() >= cam.directRetryAt) {
-      try {
-        await pushDirect(role, blob);
-        direct = true;
-        setDirectState('Pushing straight to the backend.');
-      } catch (e) {
-        cam.directRetryAt = performance.now() + DIRECT_RETRY;
-        setDirectState(`Direct push failed (${e.message || e}). Using Supabase, trying again in 5 s.`);
-      }
-    }
-    if (!direct) { if (!live()) return 0; await uploadToStorage(role, blob); }
-  }
-  if (!live()) return 0;
+  const blob = await grabJpeg(canvas, FRAME[role].side, FRAME[role].quality);
+  const way = await deliver(role, blob, run);
+  if (!isCurrent(run)) return 0;
   // Only a DELIVERED frame may keep the camera alive: if uploads fail, bays must turn Unknown within 10 s.
   if (performance.now() - cam.beatAt >= BEAT_EVERY) { cam.beatAt = performance.now(); beat(role, true); }
   const took = performance.now() - started;
-  cam.frames++;
-  $('sFrames').textContent = cam.frames;
-  $('sLast').textContent = `${fmtIST(new Date().toISOString()).split(', ')[1]} · ${Math.round(blob.size / 1024)} KB · ${Math.round(took)} ms`;
-  $('sStatus').textContent = S.preview ? 'Streaming (preview: not uploaded)' : direct ? 'Streaming (direct)' : 'Streaming';
-  return direct ? Math.max(50, DIRECT_PERIOD - took) : UPLOAD_GAP;
+  $('sFrames').textContent = ++cam.frames;
+  $('sLast').textContent = `${nowIST().split(', ')[1]} · ${Math.round(blob.size / 1024)} KB · ${Math.round(took)} ms`;
+  $('sStatus').textContent = SENT[way];
+  return way === 'direct' ? Math.max(50, DIRECT_PERIOD - took) : UPLOAD_GAP;
 }
 // One upload at a time: the next one starts only after this one has finished and rested.
 async function streamLoop(run) {
-  while (cam.streaming && cam.run === run) {
+  while (isCurrent(run)) {
     let rest = UPLOAD_GAP;
-    if (video.videoWidth) {
-      try { rest = await sendFrame(run); } catch (e) {
-        if (cam.streaming && cam.run === run) $('sStatus').textContent = `Upload failed: ${e.message || e}`;
-        rest = ERROR_GAP;
-      }
+    try {
+      if (hasLivePicture()) rest = await sendFrame(run);
+      else $('sStatus').textContent = 'Waiting for a picture from the camera…';
+    } catch (e) {
+      if (isCurrent(run)) $('sStatus').textContent = `Upload failed: ${e.message || e}`;
+      rest = ERROR_GAP;
     }
     await sleep(rest);
   }
 }
 function startStreaming() {
-  cam.streaming = true; cam.endedRole = ''; cam.frames = 0; cam.beatAt = -Infinity; cam.directRetryAt = 0;
+  cam.streaming = true; cam.frames = 0; cam.beatAt = -Infinity; cam.directRetryAt = 0;
+  delete cam.endedUntil[cam.role];
   $('streamBtn').textContent = 'Stop streaming'; $('streamBtn').classList.add('is-live');
   $('recBadge').hidden = false;
   streamLoop(++cam.run);
@@ -399,7 +470,7 @@ function stopStreaming() {
   $('streamBtn').textContent = 'Start streaming'; $('streamBtn').classList.remove('is-live');
   $('recBadge').hidden = true;
   $('sStatus').textContent = cam.stream ? 'Camera open' : 'Idle';
-  cam.endedRole = cam.role; cam.endedUntil = performance.now() + BEAT_EVERY;
+  cam.endedUntil[cam.role] = performance.now() + BEAT_EVERY;
   beat(cam.role, false);
   if (cam.role === 'slots') slotCameraStopped(); // the gate cameras say nothing about the bays
 }
@@ -408,7 +479,7 @@ function applyDirectUrl(text) {
   cam.direct = directBase(text);
   cam.directRetryAt = 0;
   setDirectState(cam.direct ? 'Frames go straight to this backend. Supabase takes over if it stops answering.'
-    : text.trim() ? 'Use an https:// address (or http://127.0.0.1:8000 on this computer).' : 'Empty: frames go through Supabase.');
+    : text.trim() ? 'Use http://127.0.0.1:8000 on the computer that runs the backend, or an https:// address.' : 'Empty: frames go through Supabase.');
 }
 function setRole(role) {
   if (role === cam.role) return;
@@ -432,9 +503,11 @@ function autoGrid() {
   });
   return g;
 }
+const isQuad = (p) => Array.isArray(p) && p.length === 4 && p.every((pt) => Array.isArray(pt) && pt.length === 2 && pt.every(Number.isFinite));
+const copyQuad = (p) => p.map((pt) => [...pt]);
 function loadSavedPoly() {
   const grid = autoGrid();
-  S.poly = Object.fromEntries(S.slots.map((s) => [s.id, Array.isArray(s.polygon) && s.polygon.length === 4 ? s.polygon.map((pt) => [...pt]) : grid[s.id]]));
+  S.poly = Object.fromEntries(S.slots.map((s) => [s.id, isQuad(s.polygon) ? copyQuad(s.polygon) : grid[s.id]]).filter(([, quad]) => quad));
 }
 const VW = 1600;
 const vh = () => Math.round(VW / CROP_RATIO); // the overlay always covers the visible 16:9 box
@@ -489,6 +562,7 @@ $('polyLayer').addEventListener('pointerdown', (e) => {
 });
 $('polyLayer').addEventListener('pointermove', (e) => {
   if (!drag) return;
+  if (!e.buttons || !S.poly[drag.id]) return endDrag(); // released where we could not see it, or the bays were replaced
   const r = $('polyLayer').getBoundingClientRect();
   const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
   const y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
@@ -500,24 +574,26 @@ $('polyLayer').addEventListener('pointerup', endDrag);
 $('polyLayer').addEventListener('pointercancel', endDrag);
 
 async function savePoly() {
+  const quads = Object.entries(S.poly);
+  if (!quads.length) { $('polyMsg').textContent = 'The bays have not loaded yet, so there is nothing to save.'; return; }
   if (S.preview) {
-    S.slots.forEach((s) => { s.polygon = S.poly[s.id]; });
+    S.slots.forEach((s) => { if (S.poly[s.id]) s.polygon = copyQuad(S.poly[s.id]); });
     $('polyMsg').textContent = 'Saved in this preview only (no Supabase).';
     return;
   }
   $('savePoly').disabled = true;
   $('polyMsg').textContent = 'Saving…';
-  const results = await Promise.all(Object.entries(S.poly).map(([id, polygon]) => S.db.from('slots').update({ polygon }).eq('id', id)));
+  const results = await Promise.all(quads.map(([id, polygon]) => S.db.from('slots').update({ polygon }).eq('id', id)));
   const failed = results.filter((r) => r.error);
-  $('savePoly').disabled = false;
-  $('polyMsg').textContent = failed.length ? `Could not save ${failed.length} bays: ${failed[0].error.message}` : `Saved 10 polygons at ${fmtIST(new Date().toISOString())} IST.`;
+  $('savePoly').disabled = detect.pending;
+  $('polyMsg').textContent = failed.length ? `Could not save ${failed.length} bays: ${failed[0].error.message}` : `Saved ${quads.length} polygons at ${nowIST()} IST.`;
 }
 
 // ---------------- Auto-Detect Slots (OpenCV in the backend) ----------------
 // No new tables: we upload the frame to live-frames/epcet/slots.jpg plus a tiny request file. The backend's
 // slots worker sees the request, finds the painted lines, and writes slots.polygon. Those 10 writes arrive
 // here over Realtime and snap onto the editor, where every corner can still be dragged by hand.
-const DETECT_REQUEST = `${FAC}/detect_slots_request.json`;
+const DETECT_REQUEST = 'detect_slots_request.json';
 const DETECT_TIMEOUT_MS = 8000;
 const FALLBACK_HINT = 'Use “Auto-Place 2×5 Grid” or drag the corners by hand, then Save polygons.';
 const detect = { pending: false, got: {}, timer: null };
@@ -533,7 +609,7 @@ function setDetectPending(on) {
 // A Realtime slots UPDATE whose status did not change is a polygon write (the worker only writes a
 // status when it changes). Identical polygons still count: the row is updated, so an event fires.
 function detectArrived(row) {
-  if (!Array.isArray(row.polygon) || row.polygon.length !== 4) return;
+  if (!isQuad(row.polygon)) return;
   detect.got[row.id] = row.polygon;
   if (Object.keys(detect.got).length >= S.slots.length) finishDetect(true);
 }
@@ -543,20 +619,15 @@ function finishDetect(ok) {
   const got = detect.got;
   setDetectPending(false);
   if (ok) {
-    Object.entries(got).forEach(([id, poly]) => { S.poly[id] = poly.map((pt) => [...pt]); });
+    Object.entries(got).forEach(([id, poly]) => { S.poly[id] = copyQuad(poly); });
     renderPoly();
-    $('polyMsg').textContent = `Auto-detected ${Object.keys(got).length} bays at ${fmtIST(new Date().toISOString())} IST and saved them. Drag any corner to adjust, then Save polygons.`;
+    $('polyMsg').textContent = `Auto-detected ${Object.keys(got).length} bays at ${nowIST()} IST and saved them. Drag any corner to adjust, then Save polygons.`;
     return;
   }
   // No answer in time: detection found no clean 2×5 layout, or the backend is not running.
-  S.db.storage.from('live-frames').remove([DETECT_REQUEST]).catch(() => {}); // never leave a stale request behind
+  S.db.storage.from('live-frames').remove([`${FAC}/${DETECT_REQUEST}`]).catch(() => {}); // never leave a stale request behind
   if (Object.keys(got).length) { loadSavedPoly(); renderPoly(); } // a partial write: show what is really saved
   $('polyMsg').textContent = `No bay lines came back within 8 s (the lines were not clear enough, or the backend is not running). ${FALLBACK_HINT}`;
-}
-
-function grabFrameJpeg() {
-  drawCropped(grabCanvas, 1600); // bucket limit is 2 MB; same 16:9 crop as the preview and the stream
-  return new Promise((r) => grabCanvas.toBlob(r, 'image/jpeg', 0.9));
 }
 
 async function autoDetectSlots() {
@@ -575,15 +646,13 @@ async function autoDetectSlots() {
   try {
     if (haveCamera) {
       $('polyMsg').textContent = 'Uploading the current frame…';
-      const frame = await grabFrameJpeg();
-      const up = await S.db.storage.from('live-frames').upload(`${FAC}/slots.jpg`, frame, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
-      if (up.error) throw up.error;
+      await uploadToStorage('slots.jpg', await grabJpeg(grabCanvas, 1600, 0.9)); // bucket limit: 2 MB
     }
     const body = JSON.stringify({ requested_at: new Date().toISOString(), frame: haveCamera ? 'admin camera' : 'phone stream' });
     // Why labelled image/jpeg: the live-frames bucket only accepts image/jpeg (supabase/schema.sql), and the
     // schema stays unchanged. The backend reads this small file as JSON whatever its label says.
-    const req = await S.db.storage.from('live-frames').upload(DETECT_REQUEST, new Blob([body], { type: 'image/jpeg' }), { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
-    if (req.error) throw req.error;
+    await uploadToStorage(DETECT_REQUEST, new Blob([body], { type: 'image/jpeg' }));
+    if (!detect.pending) return; // the bays were faster than the answer to this upload
     $('polyMsg').textContent = 'Finding the painted bay lines… (up to 8 s)';
     detect.timer = setTimeout(() => finishDetect(false), DETECT_TIMEOUT_MS);
   } catch (e) {
@@ -595,7 +664,7 @@ async function autoDetectSlots() {
 // ---------------- Sessions ----------------
 function renderSessions() {
   const q = normPlate($('sessSearch').value);
-  const list = S.sessions.filter((s) => (S.sessFilter === 'all' || s.status === S.sessFilter) && (!q || s.plate_normalized.includes(q) || normPlate(s.plate_raw).includes(q)));
+  const list = S.sessions.filter((s) => (S.sessFilter === 'all' || s.status === S.sessFilter) && (!q || normPlate(s.plate_normalized).includes(q) || normPlate(s.plate_raw).includes(q)));
   $('sessCount').textContent = `${list.length} session${list.length === 1 ? '' : 's'}`;
   $('sessBody').innerHTML = list.length ? list.map((s) => {
     const dur = s.status === 'closed'
@@ -634,40 +703,63 @@ function plateImage(text) {
 async function cropSrc(item) {
   if (!item.crop_url) return S.preview ? plateImage(item.plate_raw || '????') : null;
   if (/^https?:\/\//.test(item.crop_url)) return item.crop_url;
-  if (S.signed[item.crop_url]) return S.signed[item.crop_url];
+  const known = S.signed[item.crop_url];
+  if (known && Date.now() < known.until) return known.url;
   const { data } = await S.db.storage.from('plate-crops').createSignedUrl(item.crop_url, 3600);
-  return (S.signed[item.crop_url] = data?.signedUrl || null);
+  if (!data?.signedUrl) return null;
+  S.signed[item.crop_url] = { url: data.signedUrl, until: Date.now() + 3000_000 }; // renewed before the hour is over
+  return data.signedUrl;
 }
 function renderReviewBadges() {
   const open = S.reviews.filter((r) => r.status === 'open').length;
   document.querySelectorAll('[data-review-count]').forEach((b) => { b.hidden = !open; b.textContent = open > 99 ? '99+' : open; });
   $('queueOpen').textContent = open;
 }
-function renderReviews() {
-  renderReviewBadges();
-  if (S.view !== 'review') return;
-  const list = S.reviews.filter((r) => r.status === S.revFilter);
-  $('reviewGrid').innerHTML = list.length ? list.map((r) => `
-    <article class="card review-card" data-id="${r.id}">
-      <div class="crop"><span>Loading crop…</span></div>
-      <div class="rc-body">
-        <div class="rc-top"><span class="ocr">${esc(r.plate_raw || '— no text —')}</span><span class="reason r-${esc(r.reason)}">${esc(REASONS[r.reason] || r.reason)}</span></div>
-        <div class="rc-meta"><span>${esc(ROLES[r.role] || r.role || '—')} camera</span><span>${fmtIST(r.created_at)} IST</span></div>
-        ${r.status === 'open' ? `
+function reviewCard(r) {
+  const actions = `
           <label class="field">Correct plate<input class="input mono" data-plate value="${esc(normPlate(r.plate_raw))}" autocapitalize="characters" spellcheck="false"></label>
           <label class="field">Note (optional)<input class="input" data-note placeholder="e.g. checked on CCTV"></label>
           <div class="rc-actions">
             <button class="btn btn-ghost" data-act="approve" ${r.plate_raw ? '' : 'disabled'}>Approve</button>
             <button class="btn btn-ghost" data-act="correct">Correct</button>
             <button class="btn btn-amber" data-act="resolve">Resolve</button>
-          </div>` : `<p class="rc-note">${esc(r.resolution_note || 'Resolved')}</p>`}
+          </div>`;
+  return `
+    <article class="card review-card" data-id="${esc(r.id)}">
+      <div class="crop"><span>Loading crop…</span></div>
+      <div class="rc-body">
+        <div class="rc-top"><span class="ocr">${esc(r.plate_raw || '— no text —')}</span><span class="reason r-${esc(r.reason)}">${esc(REASONS[r.reason] || r.reason)}</span></div>
+        <div class="rc-meta"><span>${esc(ROLES[r.role] || r.role || '—')} camera</span><span>${fmtIST(r.created_at)} IST</span></div>
+        ${r.status === 'open' ? actions : `<p class="rc-note">${esc(r.resolution_note || 'Resolved')}</p>`}
       </div>
-    </article>`).join('') : `<p class="card muted">${S.revFilter === 'open' ? 'Nothing to review. Every plate was read cleanly.' : 'No resolved items yet.'}</p>`;
-  list.forEach(async (r) => {
-    const el = $('reviewGrid').querySelector(`[data-id="${r.id}"] .crop`);
-    const src = await cropSrc(r).catch(() => null);
-    if (el) el.innerHTML = src ? `<img src="${esc(src)}" alt="Plate crop for ${esc(r.plate_raw || 'unreadable plate')}">` : '<span>No crop attached</span>';
+    </article>`;
+}
+async function showCrop(card, item) {
+  const src = await cropSrc(item).catch(() => null);
+  card.querySelector('.crop').innerHTML = src ? `<img src="${esc(src)}" alt="Plate crop for ${esc(item.plate_raw || 'unreadable plate')}">`
+    : `<span>${item.crop_url ? 'Crop could not be loaded' : 'No crop attached'}</span>`;
+}
+// A new item can arrive while the operator is typing: carry the typed text and the cursor over to the new cards.
+function keepTyping(grid, redraw) {
+  const fields = () => [...grid.querySelectorAll('[data-plate], [data-note]')].map((el) => [el.closest('[data-id]').dataset.id + ('note' in el.dataset), el]);
+  const typed = Object.fromEntries(fields().filter(([, el]) => el.value !== el.defaultValue || el === document.activeElement)
+    .map(([key, el]) => [key, { value: el.value, from: el.selectionStart, to: el.selectionEnd, active: el === document.activeElement }]));
+  redraw();
+  fields().forEach(([key, el]) => {
+    const old = typed[key];
+    if (!old) return;
+    el.value = old.value;
+    if (old.active) { el.focus({ preventScroll: true }); el.setSelectionRange(old.from, old.to); }
   });
+}
+function renderReviews() {
+  renderReviewBadges();
+  if (S.view !== 'review') return;
+  const list = S.reviews.filter((r) => r.status === S.revFilter);
+  const grid = $('reviewGrid');
+  const none = S.revFilter === 'open' ? 'Nothing to review. Every plate was read cleanly.' : 'No resolved items yet.';
+  keepTyping(grid, () => { grid.innerHTML = list.map(reviewCard).join('') || `<p class="card muted">${none}</p>`; });
+  list.forEach((r, i) => showCrop(grid.children[i], r));
 }
 async function resolveReview(id, act, card) {
   const item = S.reviews.find((r) => r.id === id);
@@ -682,24 +774,28 @@ async function resolveReview(id, act, card) {
     text = `Corrected: ${item.plate_raw || '—'} → ${plate}`;
   } else text = 'Resolved';
   if (note) text += ` · ${note}`;
-  if (S.preview) {
-    Object.assign(item, { status: 'resolved', resolution_note: text });
-  } else {
-    const { error } = await S.db.from('review_items').update({ status: 'resolved', resolution_note: text }).eq('id', id);
-    if (error) return toast(`Could not save: ${error.message}`);
-    Object.assign(item, { status: 'resolved', resolution_note: text });
+  const change = { status: 'resolved', resolution_note: text };
+  if (!S.preview) {
+    card.inert = true; // a second tap while this one is being saved must not overwrite it
+    const { error } = await S.db.from('review_items').update(change).eq('id', id);
+    card.inert = false;
+    if (error) return toast(`Could not save: ${error.message}`, true);
   }
+  merge(S.reviews, { ...item, ...change });
   toast(text);
   renderReviews();
 }
 
 // ---------------- Wiring ----------------
-function wire() {
+function wireNavigation() {
   document.querySelectorAll('.tabbar .tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
   document.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => { S.revFilter = 'open'; segOn('revSeg', 'open'); setView(b.dataset.goto); }));
   addEventListener('hashchange', () => setView(location.hash.slice(1), false));
-
-  // Slots: pick a bay, then set its status from the menu (manual override for testing).
+  document.querySelectorAll('.tab, .btn').forEach((b) => b.addEventListener('pointerdown', () => sound('click')));
+  $('signOut').addEventListener('click', signOut);
+}
+// Pick a bay, then set its status from the menu (manual override for testing).
+function wireSlots() {
   $('aSlots').addEventListener('click', (e) => {
     const b = e.target.closest('[data-bay]');
     if (!b) return;
@@ -710,24 +806,30 @@ function wire() {
     const st = e.target.closest('button[data-status]');
     if (st && S.selected) { setSlotStatus(S.selected, st.dataset.status); sound('ping'); }
   });
-
+}
+function wireCamera() {
   $('openCam').addEventListener('click', openCam);
   $('closeCam').addEventListener('click', closeCam);
   $('streamBtn').addEventListener('click', () => (cam.streaming ? stopStreaming() : startStreaming()));
-  $('deviceSelect').addEventListener('change', (e) => { cam.deviceId = e.target.value; if (cam.stream) openCam(); });
+  $('deviceSelect').addEventListener('change', (e) => { cam.deviceId = e.target.value; if (cam.wanted) openCam(); });
   $('modeSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setRole(b.dataset.role); });
-  $('directUrl').value = localStorage.getItem(DIRECT_KEY) || '';
+  $('directUrl').value = remembered(DIRECT_KEY);
   applyDirectUrl($('directUrl').value);
   $('directBox').open = Boolean($('directUrl').value);
-  $('directUrl').addEventListener('change', (e) => { localStorage.setItem(DIRECT_KEY, e.target.value.trim()); applyDirectUrl(e.target.value); });
+  $('directUrl').addEventListener('change', (e) => { remember(DIRECT_KEY, e.target.value.trim()); applyDirectUrl(e.target.value); });
+  // closeCam and not only the tracks: the browser may bring this page back later exactly as it was left.
+  addEventListener('pagehide', closeCam);
+}
+function wirePolygons() {
   $('autoGrid').addEventListener('click', () => { S.poly = autoGrid(); renderPoly(); $('polyMsg').textContent = 'Grid placed. Drag corners, then Save.'; });
   $('resetPoly').addEventListener('click', () => { loadSavedPoly(); renderPoly(); $('polyMsg').textContent = 'Reloaded the saved polygons.'; });
   $('savePoly').addEventListener('click', savePoly);
   $('autoDetect').addEventListener('click', autoDetectSlots);
-  addEventListener('pagehide', () => { stopStreaming(); closeTracks(); });
   // Rotating a phone changes the stage size; redraw so corner handles keep their on-screen size.
   addEventListener('resize', () => { if (S.view === 'camera' && !drag) renderPoly(); });
-
+}
+function segOn(id, f) { document.querySelectorAll(`#${id} button[data-f]`).forEach((b) => b.classList.toggle('on', b.dataset.f === f)); }
+function wireLists() {
   const seg = (id, key, render) => $(id).addEventListener('click', (e) => {
     const b = e.target.closest('button[data-f]'); if (!b) return;
     S[key] = b.dataset.f; segOn(id, b.dataset.f); render();
@@ -740,21 +842,21 @@ function wire() {
     const card = b.closest('.review-card');
     resolveReview(card.dataset.id, b.dataset.act, card);
   });
-  document.querySelectorAll('.tab, .btn').forEach((b) => b.addEventListener('pointerdown', () => sound('click')));
-
-  $('qrBase').value = localStorage.getItem(QR_KEY) || '';
-  $('qrBase').addEventListener('change', () => { localStorage.setItem(QR_KEY, $('qrBase').value.trim()); drawQR(); });
-  $('qrPrint').addEventListener('click', printQR);
-
-  $('signOut').addEventListener('click', async () => {
-    stopStreaming();
-    if (S.preview) { sessionStorage.removeItem(PREVIEW_KEY); location.replace('login.html'); return; }
-    await Promise.race([Promise.allSettled([cam.beats, cam.slotsReset]), sleep(2000)]); // these need the session
-    await S.db.auth.signOut();
-    location.replace('login.html');
-  });
 }
-function segOn(id, f) { document.querySelectorAll(`#${id} button[data-f]`).forEach((b) => b.classList.toggle('on', b.dataset.f === f)); }
+function wireQR() {
+  $('qrBase').value = remembered(QR_KEY);
+  $('qrBase').addEventListener('change', () => { remember(QR_KEY, $('qrBase').value.trim()); drawQR(); });
+  $('qrPrint').addEventListener('click', printQR);
+}
+async function signOut() {
+  closeCam();
+  if (S.preview) { sessionStorage.removeItem(PREVIEW_KEY); location.replace('login.html'); return; }
+  await Promise.race([Promise.allSettled([cam.beats, cam.slotsReset]), sleep(2000)]); // these need the session
+  const { error } = await S.db.auth.signOut();
+  // Without a connection the sign-in stays on this device, and the login page would lead straight back here.
+  if (error) return toast(`Could not log out: ${error.message}`, true);
+  location.replace('login.html');
+}
 
 // ---------------- Entrance QR code (opens the public live-slots page) ----------------
 // Why an input: the public site is a separate Vercel project on its own domain, so the operator enters it once.
@@ -765,11 +867,11 @@ function drawQR() {
   document.querySelector('.qr-frame').classList.toggle('has-qr', ok);
   $('qrUrl').textContent = '';
   $('qrWarn').textContent = ok ? '' : base ? 'Use the full address, starting with https://' : 'Enter the public site address to make the QR code.';
-  if (!ok || typeof window.QRCodeLib !== 'function') return;
+  if (!ok) return;
   const url = `${base}/spaces.html#slots/${FAC}`;
   $('qrUrl').textContent = url;
-  const cv = $('qr'), g = cv.getContext('2d');
   try {
+    const cv = $('qr'), g = cv.getContext('2d');
     const qr = new window.QRCodeLib(-1, window.QRErrorCorrectLevel.M);
     qr.addData(url); qr.make();
     const n = qr.getModuleCount(), quiet = 2, cell = Math.floor(cv.width / (n + quiet * 2));
@@ -789,7 +891,7 @@ function printQR() {
 }
 
 function setUser() {
-  const email = S.preview ? 'localhost · sample data' : S.user?.email || '';
+  const email = S.preview ? 'localhost · sample data' : S.user.email || '';
   const name = S.preview ? 'Local preview' : (email.split('@')[0] || 'Operator');
   $('userName').textContent = name;
   $('userEmail').textContent = email;
@@ -797,19 +899,18 @@ function setUser() {
 }
 
 // ---------------- Boot ----------------
-(async function boot() {
+async function boot() {
   S.db = await connect();
   if (S.db) {
-    const { data } = await S.db.auth.getSession();
-    if (!data.session) return location.replace('login.html');
-    S.user = data.session.user;
-    S.db.auth.onAuthStateChange((_ev, session) => { if (!session) location.replace('login.html'); });
+    const session = await S.db.auth.getSession().then(({ data }) => data.session, () => null); // no answer: not signed in
+    if (!session) return location.replace('login.html');
+    S.user = session.user;
+    S.db.auth.onAuthStateChange((_ev, now) => { if (!now) location.replace('login.html'); });
     try {
       await Promise.all([loadSlots(), loadHeartbeats(), loadSessions(), loadReviews()]);
     } catch (e) {
-      toast(`Could not load data: ${e.message}`);
+      toast(`Could not load data: ${e.message}`, true);
     }
-    subscribe();
   } else if (previewAllowed()) {
     S.preview = true;
     seedPreview();
@@ -819,7 +920,7 @@ function setUser() {
   }
   $('app').hidden = false;
   setUser();
-  wire();
+  [wireNavigation, wireSlots, wireCamera, wirePolygons, wireLists, wireQR].forEach((wire) => wire());
   loadSavedPoly();
   setRole('slots');
   renderParking();
@@ -827,5 +928,7 @@ function setUser() {
   renderReviewBadges();
   drawQR();
   setView(location.hash.slice(1) || 'parking', false);
+  if (S.db) subscribe();
   setInterval(() => { renderHeartbeats(); tickDurations(); }, 1000);
-})();
+}
+boot();
