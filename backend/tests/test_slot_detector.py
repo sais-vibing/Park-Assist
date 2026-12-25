@@ -89,6 +89,16 @@ def test_car_outside_every_bay_marks_nothing():
     assert not any(vision.assign_bays([coco(600, 100, 900, 300)], BAYS, W, H).values())
 
 
+def test_bay_with_crossed_corners_still_sees_its_car():
+    # Two corners dragged past each other in the editor: the bay is the area they span, never "always free".
+    tl, tr, br, bl = BAYS["A2"]
+    for corners in ([tl, br, tr, bl], [tl, tr, bl, br]):
+        assert vision.assign_bays([obb(250, 250, 260, 80)], {"A2": corners}, W, H) == {"A2": True}
+    flat = [tl, tr, tr, tl]  # no area at all: nothing can stand in it, and nothing breaks
+    assert vision.assign_bays([coco(130, 210, 380, 300)], {"A2": flat, "A3": [tl] * 4}, W, H) == \
+        {"A2": False, "A3": False}
+
+
 def test_no_vehicles_means_all_free():
     assert vision.assign_bays([], BAYS, W, H) == {"A1": False, "A2": False, "A3": False}
 

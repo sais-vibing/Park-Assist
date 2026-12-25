@@ -120,6 +120,8 @@ class FrameSource:
             self.path = f"live-frames/{store.facility_id}/{role}.jpg"
             self._pool = ThreadPoolExecutor(self.MAX_LOOKS, thread_name_prefix=f"look-{role}")
         else:
+            if not spec.isdigit():
+                raise ValueError(f"{role.upper()}_SOURCE must be 'mobile' or a camera number, not {spec!r}")
             index = int(spec)
             self.source_type = "webcam" if index == 0 else "usb"
             self.camera = _LocalCamera.get(index)
@@ -487,7 +489,8 @@ def detect_slot_polygons(frame_bgr) -> dict:
     {"ok": False, "reason": ...}. Why so strict: a wrong polygon silently marks the wrong bay as
     taken, so anything short of a clean 2 x 5 layout is refused and the operator places it by hand.
     """
-    if frame_bgr is None or getattr(frame_bgr, "ndim", 0) != 3 or min(frame_bgr.shape[:2]) < 64:
+    shape = getattr(frame_bgr, "shape", ())
+    if len(shape) != 3 or shape[2] != 3 or min(shape[:2]) < 64:
         return _fail()
     import bay_finder
     import overhead_finder
@@ -532,7 +535,10 @@ def handle_detect_request(store, detector: SlotDetector, own_frame, state: dict)
     if digest == state.get("last_request"):
         return None
     state["last_request"] = digest
-    store.clear_detect_request()
+    try:
+        store.clear_detect_request()
+    except Exception as err:  # noqa: BLE001 - the operator is waiting: answer now, the file only stays behind
+        log("slots", f"AUTO-DETECT could not delete the request file: {err}")
     try:
         request = json.loads(raw)
     except ValueError:
@@ -807,34 +813,39 @@ def run_gate(role: str, store, stop: threading.Event, period: float = 0.25) -> N
                 STATUS[role]["frames"] += 1
                 _status(role, last_frame_at=rules.to_utc_iso(rules.utc_now()), via=source.via)
                 looked, found = watch.read(reader, frame, voter.pending(started), started)
-                vote = None
-                if not looked:
-                    pass  # same picture as before and no vote in progress: nothing new to learn
-                elif not found:
-                    voter.update(None, 0.0, started)
-                    if source.is_mobile:  # a webcam logs only frames with text, to keep it readable
-                        log(role, f"{_frame_label(frame, source)} | OCR: no plate text")
-                else:
-                    text, conf, crop = found
-                    key = rules.normalize_plate(text)
-                    crops.pop(key, None)
-                    crops[key] = crop
-                    while len(crops) > 20:
-                        crops.pop(next(iter(crops)))
-                    vote = voter.update(text, conf, started)
-                    check = rules.check_plate(text, conf)
-                    verdict = "valid" if check.valid else (
-                        "low confidence" if rules.is_valid_plate(check.plate_normalized) else "invalid format")
-                    log(role, f"{_frame_label(frame, source)} | OCR {text!r} {conf:.2f} -> "
-                              f"{check.plate_normalized} ({verdict}) | vote {voter.last_status}")
+                # Not looked at: same picture as before and no vote in progress, so nothing new to learn.
+                vote = _count_read(role, _frame_label(frame, source), found, voter, crops, started) if looked else None
                 if vote:
-                    crop = crops.get(rules.normalize_plate(vote.plate_raw))
-                    _deliver(role, handle, vote, crop, stop)
+                    _deliver(role, handle, vote, crops.get(rules.normalize_plate(vote.plate_raw)), stop)
+                else:
+                    _status(role, error=None)  # this frame went well: an old network error is over
         except Exception as err:  # noqa: BLE001 - e.g. network blip: keep watching
             _report_error(role, err)
         source.pause(stop, started, period)
     beats.close()
     _shutdown_source(store, role, source)
+
+
+def _count_read(role: str, label: str, found: tuple | None, voter: rules.PlateVoter, crops: dict[str, bytes],
+                now: float) -> rules.PlateVote | None:
+    """Add what PlateReader found in one frame to the vote, and log it."""
+    if not found:
+        voter.update(None, 0.0, now)
+        if source_spec(role) == "mobile":  # a webcam logs only frames with text, to keep it readable
+            log(role, f"{label} | OCR: no plate text")
+        return None
+    text, conf, crop = found
+    key = rules.normalize_plate(text)
+    crops.pop(key, None)  # so that the newest crop is also the last one to be dropped
+    crops[key] = crop
+    while len(crops) > 20:
+        crops.pop(next(iter(crops)))
+    vote = voter.update(text, conf, now)
+    check = rules.check_plate(text, conf)
+    verdict = "valid" if check.valid else (
+        "low confidence" if rules.is_valid_plate(check.plate_normalized) else "invalid format")
+    log(role, f"{label} | OCR {text!r} {conf:.2f} -> {check.plate_normalized} ({verdict}) | vote {voter.last_status}")
+    return vote
 
 
 def _deliver(role: str, handle, vote: rules.PlateVote, crop: bytes | None, stop: threading.Event) -> None:

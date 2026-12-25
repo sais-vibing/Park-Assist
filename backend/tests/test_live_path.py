@@ -299,6 +299,38 @@ def test_quick_stop_and_start_writes_the_bays_again():
     assert vision._rewrite_unknown(store, {}, {"A2"}) == set()  # nothing written, nothing to ask
 
 
+def test_webcam_is_closed_only_after_its_last_read(monkeypatch):
+    class Device:
+        reading, closed_while_reading, closed = False, False, 0
+
+        def isOpened(self):
+            return True
+
+        def read(self):
+            self.reading = True
+            time.sleep(0.3)  # longer than the fixed 0.2 s that release() used to wait
+            self.reading = False
+            return True, picture()
+
+        def release(self):
+            self.closed_while_reading |= self.reading
+            self.closed += 1
+
+    device = Device()
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *args: device)
+    first, second = (vision.FrameSource(role, "7", SlotStore()) for role in ("slots", "exit"))  # one shared device
+    time.sleep(0.05)
+    first.close()
+    assert device.closed == 0  # the other role still uses it
+    second.close()
+    assert device.closed == 1 and not device.closed_while_reading
+
+
+def test_a_mistyped_camera_source_says_what_is_wrong():
+    with pytest.raises(ValueError, match="SLOTS_SOURCE must be 'mobile' or a camera number, not 'phone'"):
+        vision.FrameSource("slots", "phone", SlotStore())
+
+
 def test_thresholds_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("SLOT_OCCUPY_FRAMES", "4")
     monkeypatch.setenv("SLOT_VACATE_FRAMES", "lots")  # not a number: default
@@ -353,6 +385,26 @@ def test_signs_are_not_plates():
     assert vision.choose_plate(two_lines)[0] == "KA05MN 1234"
 
 
+def test_gate_error_disappears_from_health_after_a_good_frame(monkeypatch):
+    monkeypatch.setattr(vision, "load_yolo", lambda: None)
+    monkeypatch.setattr(vision, "load_ocr", lambda: None)
+    monkeypatch.setattr(vision.PlateReader, "read", lambda self, frame, need_vehicle=False: None)
+    store, stop = SlotStore(), threading.Event()
+    store.process_entry = lambda *args, **kwargs: None
+    worker = threading.Thread(target=vision.run_gate, args=("entrance", store, stop))
+    worker.start()
+    try:
+        time.sleep(0.1)
+        vision._report_error("entrance", "network blip")
+        assert vision.STATUS["entrance"]["error"] == "network blip"
+        vision.DIRECT.put("entrance", jpeg(80))
+        time.sleep(0.3)
+    finally:
+        stop.set()
+        worker.join(timeout=10)
+    assert vision.STATUS["entrance"]["frames"] == 1 and vision.STATUS["entrance"]["error"] is None
+
+
 # ------------------------------------------------------- Supabase requests ----
 def store_with(handler):
     store = ParkingStore(client=SimpleNamespace(), facility_id="epcet")
@@ -396,6 +448,16 @@ def test_changed_bays_go_out_in_one_upsert():
     assert calls == [([
         {"id": "A1", "facility_id": "epcet", "row_label": "A", "position": 1, "status": "occupied"},
         {"id": "B2", "facility_id": "epcet", "row_label": "B", "position": 2, "status": "available"}], "id")]
+
+
+def test_a_damaged_polygon_does_not_stop_the_other_bays():
+    good = [[0, 0], [0.5, 0], [0.5, 1], [0, 1]]
+    damaged = (None, [], {"x": 1}, [[0, 0], [1, 1]], [[0, 0, 0]] * 4, [None] * 4, [["a", "b"]] * 4,
+               [[0, 0], [1, 0], [1, float("nan")], [0, 1]])
+    rows = [{"id": f"B{i}", "facility_id": "epcet", "row_label": "B", "position": i, "polygon": polygon}
+            for i, polygon in enumerate((good, *damaged))]
+    store = ParkingStore(client=SimpleNamespace(table=lambda name: SlotsTable(rows)), facility_id="epcet")
+    assert store.slot_polygons() == {"B0": good}
 
 
 class SlotsTable:
@@ -451,6 +513,22 @@ def test_operator_check_asks_supabase_once(status, user, allowed):
     assert store.is_operator("not-a-jwt") is False and len(calls) == 1
 
 
+def test_a_busy_supabase_is_not_remembered_as_a_refusal():
+    answers = iter([httpx.Response(429), httpx.Response(200, json={"role": "authenticated"})])
+    store = store_with(lambda request: next(answers))
+    with pytest.raises(httpx.HTTPStatusError):
+        store.is_operator(TOKEN)
+    assert store.is_operator(TOKEN) is True
+
+
+def test_close_ends_the_frame_connection_and_can_be_called_twice():
+    store = store_with(lambda request: httpx.Response(304))
+    web = store._http
+    store.close()
+    store.close()
+    assert web.is_closed
+
+
 # --------------------------------------------------------- ingest endpoint ----
 @pytest.fixture
 def client(monkeypatch):
@@ -481,23 +559,48 @@ def test_ingest_refuses_everything_else(client, monkeypatch):
     assert vision.DIRECT.newest("slots") is None
 
 
-def test_ingest_does_not_guess_when_sign_in_cannot_be_checked(client, monkeypatch):
+@pytest.mark.parametrize("trouble", [httpx.ConnectError("offline"), ValueError("not JSON")], ids=["offline", "html"])
+def test_ingest_does_not_guess_when_sign_in_cannot_be_checked(client, monkeypatch, trouble):
     def unreachable(_token):
-        raise httpx.ConnectError("offline")
+        raise trouble
 
     monkeypatch.setattr(main._store, "is_operator", unreachable)
     assert push(client).status_code == 503
 
 
-def test_tunnel_reaches_only_the_ingest_endpoint(client):
+def test_slow_picture_tests_do_not_hold_up_the_live_frames(client, monkeypatch):
+    # A test picture takes seconds (YOLO, OCR). Frames pushed meanwhile must still be answered at once.
+    started, finish = threading.Event(), threading.Event()
+
+    def slow(self, frame):
+        started.set()
+        finish.wait(3)
+        return {}
+
+    monkeypatch.setattr(vision.SlotDetector, "raw_occupancy", slow)
+    main._store.slot_polygons = dict
+    with client:  # one event loop for both requests, as in uvicorn
+        test = threading.Thread(target=client.post, args=("/api/v1/test-frame/slots",),
+                                kwargs={"files": {"file": ("a.jpg", jpeg(), JPEG)}})
+        test.start()
+        assert started.wait(5)
+        asked = time.monotonic()
+        assert push(client).status_code == 202
+        waited = time.monotonic() - asked
+        finish.set()
+        test.join()
+    assert waited < 1.5
+
+
+def test_only_the_ingest_endpoint_answers_from_outside(client):
     assert client.get("/health").status_code == 200
-    through_tunnel = {"Host": "demo.trycloudflare.com", "CF-Connecting-IP": "203.0.113.9"}
+    from_outside = {"Host": "backend.example.com", "CF-Connecting-IP": "203.0.113.9"}
     for path in ("/health", "/docs", "/openapi.json"):
-        assert client.get(path, headers=through_tunnel).status_code == 404
+        assert client.get(path, headers=from_outside).status_code == 404
     commit = client.post("/api/v1/test-frame/entrance?commit=true", files={"file": ("a.jpg", jpeg(), JPEG)},
                          headers={"X-Forwarded-For": "203.0.113.9"})
     assert commit.status_code == 404
-    assert push(client, **through_tunnel).status_code == 202
+    assert push(client, **from_outside).status_code == 202
 
 
 def test_browser_preflight_is_allowed_for_the_admin_site_only(monkeypatch):
@@ -505,7 +608,7 @@ def test_browser_preflight_is_allowed_for_the_admin_site_only(monkeypatch):
     monkeypatch.setattr(main.app, "user_middleware", list(main.app.user_middleware))
     monkeypatch.setattr(main.app, "middleware_stack", None)
     main.allow_admin_site()
-    client = TestClient(main.app, base_url="https://demo.trycloudflare.com")
+    client = TestClient(main.app, base_url="https://backend.example.com")
 
     def preflight(origin):
         return client.options("/api/v1/ingest/slots", headers={

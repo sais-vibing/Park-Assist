@@ -107,12 +107,24 @@ def _depth_in_frame(bay) -> float:
     return max(ys) - min(ys) if ys else 0.0
 
 
+def _bay_outline(polygon: list, width: int, height: int):
+    """A bay in pixels, always convex. Corners dragged across each other in the editor still mean the area they span.
+
+    Why: OpenCV's overlap of a crossed polygon is 0, so a taken bay would have been shown as free.
+    """
+    import cv2
+    import numpy as np
+
+    corners = np.array([[x * width, y * height] for x, y in polygon], np.float32)
+    return corners if cv2.isContourConvex(corners) else cv2.convexHull(corners).reshape(-1, 2)
+
+
 def bay_overlaps(vehicle: dict, polygons: dict[str, list], width: int, height: int) -> dict[str, float]:
     """Fraction of the vehicle's footprint that falls inside each bay (0..1)."""
     import cv2
     import numpy as np
 
-    bays = {k: np.array([[x * width, y * height] for x, y in poly], np.float32) for k, poly in polygons.items()}
+    bays = {k: _bay_outline(polygon, width, height) for k, polygon in polygons.items()}
 
     def shares(foot) -> dict[str, float]:
         foot = np.array(foot, np.float32)

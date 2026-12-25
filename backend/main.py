@@ -3,11 +3,11 @@
     GET  /health                       workers, loaded models, Supabase reachability
     POST /api/v1/test-frame/{role}     run one image file through the slots / entrance / exit pipeline
     POST /api/v1/auto-detect-slots     find the 10 bay polygons from painted lines (OpenCV)
-    POST /api/v1/ingest/{role}         one JPEG pushed straight from the operator's phone (Fast Direct URL)
+    POST /api/v1/ingest/{role}         one JPEG pushed straight from the operator's phone (Local Backend URL)
 
 Started by run.py together with the camera workers. Listens on 127.0.0.1 only: this API is
-for the operator's own machine and is never exposed to customers. If the operator opens a tunnel
-for the Fast Direct URL, ONLY the ingest endpoint answers through it, and only to a signed-in operator.
+for the operator's own machine and is never exposed to customers. Should a request arrive from anywhere else
+(another host name, or forwarded by a proxy), ONLY the ingest endpoint answers, and only to a signed-in operator.
 """
 
 from __future__ import annotations
@@ -36,8 +36,8 @@ ADMIN_ORIGINS = r"https://[a-z0-9-]+\.vercel\.app|http://(localhost|127\.0\.0\.1
 
 
 @app.middleware("http")
-async def only_ingest_through_a_tunnel(request: Request, call_next):
-    """The other endpoints have no sign-in because only this machine can reach them. A tunnel must not change that."""
+async def only_ingest_from_outside(request: Request, call_next):
+    """The other endpoints have no sign-in because only this machine can reach them. A proxy must not change that."""
     host = request.headers.get("host", "").rsplit(":", 1)[0] if "]" not in request.headers.get("host", "") else "[::1]"
     forwarded = any(name in request.headers for name in ("cf-connecting-ip", "x-forwarded-for", "forwarded"))
     if (forwarded or host not in LOCAL_HOSTS) and not request.url.path.startswith(INGEST):
@@ -71,7 +71,7 @@ def health() -> dict:
         supabase_ok = get_store().ping()
     except Exception:  # noqa: BLE001 - missing .env or no network
         supabase_ok = False
-    workers = {role: dict(info) for role, info in vision.STATUS.items()}
+    workers = {role: dict(info) for role, info in list(vision.STATUS.items())}  # workers may join now
     healthy = supabase_ok and all(w.get("state") == "running" for w in workers.values())
     return {
         "status": "ok" if healthy else "degraded",
@@ -88,7 +88,7 @@ def _require_operator(authorization: str) -> None:
         raise HTTPException(401, "operator sign-in token missing")
     try:
         allowed = get_store().is_operator(token.strip())
-    except (httpx.HTTPError, RuntimeError) as err:
+    except (httpx.HTTPError, RuntimeError, ValueError) as err:  # ValueError: the answer was not JSON
         raise HTTPException(503, "cannot check the sign-in right now") from err
     if not allowed:
         raise HTTPException(403, "not a signed-in operator")
@@ -122,14 +122,15 @@ async def ingest(role: str, request: Request) -> dict:
 
 
 @app.post("/api/v1/auto-detect-slots")
-async def auto_detect_slots(file: UploadFile | None = File(None), commit: bool = False) -> dict:
+def auto_detect_slots(file: UploadFile | None = File(None), commit: bool = False) -> dict:
     """Detect A1-A5 / B1-B5 from an uploaded image, or from the newest live-frames/<facility>/slots.jpg.
 
     Dry run by default. With ?commit=true a clean result is saved to slots.polygon (the admin
     editor picks it up over Realtime). A failed detection never writes anything.
+    Not `async`: it takes seconds, so FastAPI runs it on a thread and /ingest keeps answering meanwhile.
     """
     if file is not None:
-        frame, source = vision.decode_jpeg(await file.read()), f"upload {file.filename}"
+        frame, source = vision.decode_jpeg(file.file.read()), f"upload {file.filename}"
     else:
         try:
             data = get_store().download_live_frame("slots")
@@ -138,7 +139,7 @@ async def auto_detect_slots(file: UploadFile | None = File(None), commit: bool =
         frame, source = vision.decode_jpeg(data), "live-frames slots.jpg"
     if frame is None:
         raise HTTPException(400, "not a readable image (JPEG or PNG)")
-    result = await run_in_threadpool(vision.detect_slot_polygons, frame)  # up to a second: keep /ingest answering
+    result = vision.detect_slot_polygons(frame)
     committed = False
     if commit and result["ok"]:
         get_store().set_slot_polygons(result["polygons"])
@@ -149,16 +150,17 @@ async def auto_detect_slots(file: UploadFile | None = File(None), commit: bool =
 
 
 @app.post("/api/v1/test-frame/{role}")
-async def test_frame(role: str, file: UploadFile = File(...), commit: bool = False) -> dict:
+def test_frame(role: str, file: UploadFile = File(...), commit: bool = False) -> dict:
     """Run one picture through the pipeline for `role`.
 
     Dry run by default: shows what WOULD happen and writes nothing. With ?commit=true an
     entrance/exit read is handed to the real session logic (a single frame skips the
     3-read vote, so use it for testing only). Slot results are never written from here.
+    Not `async`, for the same reason as auto_detect_slots.
     """
-    if role not in ("slots", "entrance", "exit"):
+    if role not in vision.ROLES:
         raise HTTPException(404, "role must be slots, entrance or exit")
-    frame = vision.decode_jpeg(await file.read())
+    frame = vision.decode_jpeg(file.file.read())
     if frame is None:
         raise HTTPException(400, "not a readable image (JPEG or PNG)")
 

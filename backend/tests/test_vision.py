@@ -103,7 +103,8 @@ def test_partial_lot_falls_back():
 
 def test_bad_input_falls_back():
     assert vision.detect_slot_polygons(None) == FALLBACK
-    assert vision.detect_slot_polygons(np.zeros((20, 20, 3), np.uint8)) == FALLBACK
+    for shape in ((20, 20, 3), (720, 1280), (720, 1280, 1), (64, 5000, 3), (5000, 64, 3)):
+        assert vision.detect_slot_polygons(np.zeros(shape, np.uint8)) == FALLBACK
 
 
 # ------------------------------------------------- storage trigger handler ----
@@ -179,6 +180,18 @@ def test_same_trigger_is_not_processed_twice_if_delete_fails():
     assert store.saved is None
 
 
+def test_request_is_still_answered_when_its_file_cannot_be_deleted():
+    class OfflineDelete(FakeStore):
+        def clear_detect_request(self):
+            raise OSError("network blip")
+
+    store = OfflineDelete(make_request(), jpeg(draw_lot()))
+    state = {}
+    assert vision.handle_detect_request(store, vision.SlotDetector({}), no_frame, state)["ok"] is True
+    assert sorted(store.saved) == sorted(ALL_IDS)
+    assert vision.handle_detect_request(store, vision.SlotDetector({}), no_frame, state) is None  # not again
+
+
 def test_local_camera_uses_its_own_frame():
     store = FakeStore(make_request(), frame=None)  # slots.jpg must not be needed
     result = vision.handle_detect_request(store, vision.SlotDetector({}), draw_lot, {})
@@ -198,11 +211,13 @@ def test_endpoint_dry_run_with_uploaded_image():
     assert body["ok"] is True and body["committed"] is False and len(body["polygons"]) == 10
 
 
-def test_endpoint_rejects_non_images():
+@pytest.mark.parametrize("data", [b"hello", b"", jpeg(np.zeros((90, 160, 3), np.uint8))[:60]],
+                         ids=["text", "empty", "cut off"])
+def test_endpoints_reject_unreadable_images(data):
     from fastapi.testclient import TestClient
 
     import main
 
     client = TestClient(main.app, base_url="http://127.0.0.1")
-    res = client.post("/api/v1/auto-detect-slots", files={"file": ("x.txt", b"hello", "text/plain")})
-    assert res.status_code == 400
+    for path in ("/api/v1/auto-detect-slots", "/api/v1/test-frame/slots"):
+        assert client.post(path, files={"file": ("x.jpg", data, "image/jpeg")}).status_code == 400

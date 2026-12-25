@@ -18,9 +18,12 @@ ROLES = ("slots", "entrance", "exit")
 
 
 def decode_jpeg(data: bytes):
+    """BGR picture, or None when the bytes are not a readable image."""
     import cv2
     import numpy as np
 
+    if not data:
+        return None  # OpenCV answers junk with None, but raises on an empty buffer
     return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
 
 
@@ -62,16 +65,20 @@ class LocalCamera:
             raise RuntimeError(f"cannot open camera index {index}")
         self.frame, self.seq = None, 0
         self._lock, self._stop = threading.Lock(), threading.Event()
-        threading.Thread(target=self._loop, name=f"camera-{index}", daemon=True).start()
+        self._thread = threading.Thread(target=self._loop, name=f"camera-{index}", daemon=True)
+        self._thread.start()
 
     def _loop(self) -> None:
-        while not self._stop.is_set():
-            ok, frame = self.cap.read()
-            if not ok:
-                time.sleep(0.1)
-                continue
-            with self._lock:
-                self.frame, self.seq = frame, self.seq + 1
+        try:
+            while not self._stop.is_set():
+                ok, frame = self.cap.read()
+                if not ok:
+                    time.sleep(0.1)
+                    continue
+                with self._lock:
+                    self.frame, self.seq = frame, self.seq + 1
+        finally:
+            self.cap.release()  # here, because releasing a device while read() still runs can crash the driver
 
     def latest(self):
         with self._lock:
@@ -83,9 +90,8 @@ class LocalCamera:
             if self.users > 0:
                 return
             LocalCamera._open.pop(self.index, None)
-        self._stop.set()
-        time.sleep(0.2)
-        self.cap.release()
+            self._stop.set()
+            self._thread.join(timeout=2.0)  # under the guard: nobody may open this device before it is closed
 
 
 class PushedFrame(NamedTuple):

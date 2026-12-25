@@ -60,6 +60,7 @@ def start() -> None:
         stop.set()
         for worker in workers:
             worker.join(timeout=10)
+        store.close()
         print("[run] stopped")
 
 

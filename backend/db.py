@@ -8,6 +8,7 @@ backend/.env, which never leaves this machine.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import threading
 import time
@@ -65,6 +66,13 @@ def _age_seconds(headers) -> float:
     except (KeyError, TypeError, ValueError):
         return 0.0
     return max(0.0, (now - written).total_seconds())
+
+
+def _is_polygon(value) -> bool:
+    """At least 3 [x, y] points. One damaged row in the database must not stop the other nine bays."""
+    return (isinstance(value, list) and len(value) >= 3
+            and all(isinstance(point, list) and len(point) == 2
+                    and all(isinstance(v, (int, float)) and math.isfinite(v) for v in point) for point in value))
 
 
 class ParkingStore:
@@ -205,8 +213,7 @@ class ParkingStore:
                .eq("facility_id", self.facility_id).execute())
         self._slot_place = {r["id"]: {k: r[k] for k in ("id", "facility_id", "row_label", "position")}
                             for r in res.data}
-        return {r["id"]: r["polygon"] for r in res.data
-                if isinstance(r.get("polygon"), list) and len(r["polygon"]) >= 3}
+        return {r["id"]: r["polygon"] for r in res.data if _is_polygon(r.get("polygon"))}
 
     def set_slot_polygons(self, polygons: dict[str, list]) -> None:
         """Save auto-detected bay polygons. Each update fires Realtime, so the admin editor snaps to them."""
@@ -276,6 +283,13 @@ class ParkingStore:
                     limits=httpx.Limits(keepalive_expiry=120), headers={"apikey": settings["key"]})
             return self._http
 
+    def close(self) -> None:
+        """Close the frame connection. Called once by run.py, after the workers have stopped."""
+        with self._http_lock:
+            if self._http is not None:
+                self._http.close()
+                self._http = None
+
     def fetch_live_frame(self, role: str, etag: str | None = None) -> tuple[bytes | None, str | None, float]:
         """The phone's newest JPEG, its ETag and its age in seconds; (None, etag, 0) when it has not changed.
 
@@ -300,7 +314,8 @@ class ParkingStore:
     def is_operator(self, access_token: str) -> bool:
         """Does this Supabase access token belong to a signed-in operator? Asked once, then cached for minutes.
 
-        Raises httpx.HTTPError when Supabase cannot be reached: "do not know" must never count as "yes".
+        Raises httpx.HTTPError when Supabase cannot be reached or is too busy: "do not know" must never count as
+        "yes", and it is not a "no" to remember for minutes either.
         """
         if access_token.count(".") != 2 or len(access_token) > 4096:  # not a JWT: no need to ask
             return False
@@ -309,7 +324,7 @@ class ParkingStore:
         if now < until:
             return allowed
         response = self._web().get("/auth/v1/user", headers={"Authorization": f"Bearer {access_token}"})
-        if response.status_code >= 500:
+        if response.status_code not in (200, 401, 403):
             response.raise_for_status()
         user = response.json() if response.status_code == 200 else {}
         allowed = user.get("role") == "authenticated" and not user.get("is_anonymous")
