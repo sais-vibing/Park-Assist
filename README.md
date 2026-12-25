@@ -79,12 +79,17 @@ Park-Assist/
 │   └── vercel.json
 ├── backend/               Python workers + FastAPI (runs on a laptop or server)
 │   ├── run.py             One launcher: 3 workers + API on http://127.0.0.1:8000
-│   ├── main.py            GET /health, POST /api/v1/test-frame/{role}, POST /api/v1/auto-detect-slots
+│   ├── main.py            GET /health; POST /api/v1/test-frame/{role}, /auto-detect-slots, /ingest/{role}
 │   ├── rules.py           Pure business rules (time, plates, debounce, voting, entry/exit decisions)
 │   ├── db.py              Supabase reads/writes and the session state machine
-│   ├── vision.py          Frame sources, YOLO + OBB occupancy, bay auto-detect, plate reader, worker loops
+│   ├── vision.py          YOLO models, slot detector, plate reader, bay auto-detect entry point, worker loops
+│   ├── frames.py          Newest frame per camera: shared webcam reader, pushed frames, JPEG in and out
+│   ├── occupancy.py       Which car stands in which bay (footprint geometry)
+│   ├── overhead_finder.py Fast bay detection for a camera that looks straight down
 │   ├── bay_finder.py      Multi-angle bay detection: painted lines → vanishing points → homography → 2×5 grid
-│   ├── tests/             pytest suite (151 tests)
+│   ├── plates.py          Plate crops, low-light enhancement, OCR, choosing the best read
+│   ├── scripts/           Latency benchmark and the optional training experiment
+│   ├── tests/             pytest suite (171 tests)
 │   └── requirements.txt · requirements-dev.txt · ruff.toml · .env.example
 ├── supabase/schema.sql    Tables, triggers, RLS, Realtime, private buckets, EPCET seed (idempotent)
 └── docs/brand_kit/        Logos, palette (brand.json), brand board and mockups
@@ -140,19 +145,14 @@ YOLO weights go in `models\` (git-ignored). Then:
 
 Open `http://127.0.0.1:8000/health` for workers, models and the Supabase check. More detail: `backend/README.md`.
 
-### Fast Direct mode for live demos (optional)
+### Local Backend URL (optional)
 
-Frames normally travel phone → Supabase Storage → backend. To skip that hop, open a tunnel to the running backend and
-paste the `https://….trycloudflare.com` address it prints into **Camera → Fast Direct URL** on the phone:
+Frames normally travel camera → Supabase Storage → backend. When the Camera page is open on the computer that runs the
+backend, it can skip that hop: type `http://127.0.0.1:8000` into **Camera → Local Backend URL**. An `https://` address of
+the backend works too. Plain `http://` to another machine is refused, because the operator's sign-in token would travel
+unprotected. If the backend stops answering, the page goes back to Supabase by itself.
 
-```powershell
-cloudflared tunnel --url http://127.0.0.1:8000
-```
-
-(Install once with `winget install Cloudflare.cloudflared`.) Only frame pushes from a signed-in operator get through the
-tunnel; every other endpoint answers 404 there. If the tunnel stops, the phone goes back to Supabase by itself.
-
-| From the camera seeing it to the portals showing it | Before | Supabase path | Fast Direct |
+| From the camera seeing it to the portals showing it | Before | Supabase path | Local Backend URL |
 |---|---|---|---|
 | Cars park → occupied | 9.7 s | 3.4 s | 1.7 s |
 | Cars leave → free | 13.5 s | 3.9 s | 1.6 s |
@@ -171,9 +171,10 @@ itself is assumed to take 0.12 s. Reproduce with `backend\scripts\benchmark_late
 .venv\Scripts\ruff check backend
 ```
 
-151 tests cover the business rules, the session state machine (with a fake Supabase), occupancy, bay auto-detect from
-many camera angles (and pictures it must refuse), the live frame path and the API. The 19 real-image tests need the photos in `data\test_slots\` and the `models\*.pt` weights (both git-ignored) and skip
-themselves when those are missing. `requirements-dev.txt` adds `pytest` and `ruff` to the runtime packages.
+171 tests cover the business rules, the session state machine (with a fake Supabase), occupancy, bay auto-detect from
+many camera angles (and pictures it must refuse), the live frame path and the API. The 19 real-image tests need the photos
+in `data\test_slots\`, 10 of them also the `models\*.pt` weights (both git-ignored), and skip themselves when those are
+missing. `requirements-dev.txt` adds `pytest` and `ruff` to the runtime packages.
 
 ## 9. Preview the sites without Supabase
 

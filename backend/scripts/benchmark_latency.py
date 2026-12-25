@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE))
 
 # Seconds, median of 4-8 requests each. "download" is a picture that was overwritten a moment before.
 NETWORK = {"round_trip": 0.20, "missing_file": 0.32, "write_to_realtime_event": 0.66,
-           "direct_push": 0.12}  # direct_push is an ASSUMPTION (tunnel or same network), not a measurement
+           "direct_push": 0.12}  # direct_push is an ASSUMPTION (same computer or network), not a measurement
 OLD_PHONE = {"side": 1280, "quality": 80, "upload": 0.82, "download": 1.29}
 NEW_PHONE = {"slots": {"side": 640, "quality": 65, "upload": 0.33, "download": 1.02},
              "entrance": {"side": 1024, "quality": 75, "upload": 0.72, "download": 1.29}}

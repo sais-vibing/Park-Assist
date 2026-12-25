@@ -6,14 +6,18 @@ FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the ba
 |---|---|
 | `rules.py` | Pure business rules: UTC/IST time, exact `duration_seconds`, Indian plate normalization + quality gate, `SlotDebouncer` (2 occupied / 3 empty frames), `PlateVoter` (3 agreeing reads, 15 s cooldown), entry/exit routing. |
 | `db.py` | Supabase client + session state machine: `process_entry`, `process_exit`, review items with plate crops, slot status, camera heartbeats. |
-| `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (COCO YOLO for angled cameras + YOLO-OBB for straight-down cameras, occupancy by footprint overlap), `detect_slot_polygons` (painted-line bay finder: fast path for straight-down views, then `bay_finder.py`), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
+| `vision.py` | `FrameSource` (phone or local webcam), model loading, `SlotDetector` (COCO YOLO for angled cameras + YOLO-OBB for straight-down cameras), `detect_slot_polygons` (tries `overhead_finder.py`, then `bay_finder.py`), `PlateReader`, and the worker loops. |
+| `frames.py` | The newest frame of each camera: `LocalCamera` (one shared reader thread per webcam), `DirectFrames` (pushed JPEGs), safe JPEG decoding. |
+| `occupancy.py` | Which vehicle stands in which bay: merging boxes, footprints, overlap. Pure geometry. |
+| `overhead_finder.py` | Bays from a straight-down view (the fast path), and the check that polygons follow the paint. |
 | `bay_finder.py` | Bays from any camera angle: painted strips → vanishing points → homography → 2×5 grid (OpenCV + NumPy). |
+| `plates.py` | Plate crops, CLAHE for low light, PaddleOCR, choosing the best read, skipping unchanged frames. |
 | `main.py` | FastAPI: `GET /health`, `POST /api/v1/test-frame/{role}`, `POST /api/v1/auto-detect-slots`, `POST /api/v1/ingest/{role}`. |
 | `run.py` | One launcher: 3 worker threads + the API on `http://127.0.0.1:8000`. |
 | `tests/test_rules.py` | Tests for the rules and the entry/exit routing (fake Supabase, no models needed). |
 | `tests/test_vision.py` | Auto-detect tests: synthetic 2×5 lots, blank/noise/partial fallbacks, the trigger handler, the endpoint. |
 | `tests/test_bay_finder.py` | Synthetic lots from many camera angles, hidden dividers, and look-alikes that must be refused (no models). |
-| `tests/test_live_path.py` | Phone frame to database: pushes, Storage fallback, batched writes, sign-in, tunnel guard, OCR skipping. |
+| `tests/test_live_path.py` | Phone frame to database: pushes, Storage fallback, batched writes, sign-in, the guard against outside requests, OCR skipping. |
 | `tests/test_slot_detector.py` | Occupancy logic (no models) plus real-image checks on `data\test_slots\` (skipped when the images or weights are absent). |
 | `scripts/train_slot_detector.py` | Experiment: fine-tune YOLO on the two mall-garage photos and benchmark it against the live detector (see section 7). |
 | `scripts/benchmark_latency.py` | CPU per frame and camera-to-portal time, with simulated network delays (writes nothing). |
@@ -161,7 +165,7 @@ Without `-F file=...` it uses the newest `live-frames/epcet/slots.jpg`. Add `?co
 .venv\Scripts\ruff check backend
 ```
 
-151 tests; the 19 real-image tests skip themselves without the photos in `data\test_slots\` and the `models\*.pt` weights.
+171 tests; the 19 real-image tests skip themselves without the photos in `data\test_slots\` or the `models\*.pt` weights they need.
 
 ## 7. Slot-detector experiment (optional)
 
@@ -182,16 +186,13 @@ Add `prepare`, `train` or `benchmark` to run one step. Everything it writes is g
 The mall photos are its training data, so this does not show that it generalizes, and it beats the live detector nowhere.
 It therefore stays off. To try it on the slot camera only, set `SLOT_WEIGHTS=slot_mall_exp.pt` in `backend\.env`.
 
-## 8. Fast Direct mode (optional)
+## 8. Local Backend URL (optional)
 
-```powershell
-cloudflared tunnel --url http://127.0.0.1:8000
-```
-
-Paste the printed `https://` address into *Camera → Fast Direct URL* on the phone. It then POSTs each JPEG to
-`/api/v1/ingest/<role>` with the operator's sign-in token (checked with Supabase, cached for 5 minutes), and the frame goes
-straight to that role's worker. Empty field, wrong address or dead tunnel: the phone uses Supabase Storage as before.
-Through a tunnel every other endpoint answers 404. Set `ADMIN_ORIGIN` if the admin site is not on `*.vercel.app`.
+On the computer that runs the backend, type `http://127.0.0.1:8000` into *Camera → Local Backend URL*. The page then POSTs
+each JPEG to `/api/v1/ingest/<role>` with the operator's sign-in token (checked with Supabase, cached for 5 minutes), and the
+frame goes straight to that role's worker. Empty field, wrong address or no answer: Supabase Storage is used as before.
+The API listens on this computer only. If you publish it under your own `https://` address, only the ingest endpoint answers
+there; every other one returns 404. Set `ADMIN_ORIGIN` if the admin site is not on `*.vercel.app`.
 
 ## Rules the backend enforces
 

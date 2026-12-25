@@ -19,11 +19,13 @@ Smart parking for the EPCET campus (Bengaluru): 10 bays, A1–A5 and B1–B5. Cu
 ## Backend stack (for reference)
 FastAPI · OpenCV (`opencv-python-headless` only, never `opencv-python`) · Ultralytics YOLO `yolo26n.pt` (COCO cars)
 + `yolo26n-obb.pt` (overhead oriented boxes) · PaddleOCR English recogniser `en_PP-OCRv5_mobile_rec` · pytest suite
-in `backend/tests/` (159 tests) · ruff (`backend/ruff.toml`). Runtime packages in `requirements.txt`, test/lint extras in
-`requirements-dev.txt`. Service-role key lives only in the backend `.env`.
+in `backend/tests/` (171 tests) · ruff (`backend/ruff.toml`). Service-role key lives only in the backend `.env`.
 
-**Bay auto-detect** (`detect_slot_polygons()` in `vision.py`) works from any camera angle: a fast path when a
-straight-down answer follows the paint exactly, else `bay_finder.py` (painted strips → two vanishing points → homography → 2×5 grid → back to the photo).
+**Modules:** `vision.py` (models, workers) re-exports `frames.py`, `occupancy.py`, `overhead_finder.py`, `plates.py`. Tests
+replace names on `vision` (`DIRECT`, `STATUS`, `load_yolo`, ...): code that uses those names must stay in `vision.py`.
+
+**Bay auto-detect** (`detect_slot_polygons()`) works from any camera angle: `overhead_finder.py` when a straight-down answer
+follows the paint exactly, else `bay_finder.py` (painted strips → two vanishing points → homography → 2×5 grid → photo).
 OpenCV + NumPy only. It must refuse rather than guess: a wrong polygon marks the wrong bay as taken. A = left row,
 B = right row, 1 = far end. When changing it, re-run the look-alike tests in `test_bay_finder.py`, not only the lots.
 
@@ -49,28 +51,25 @@ B = right row, 1 = far end. When changing it, re-run the look-alike tests in `te
 Restyle around these; keep every DOM id and `data-*` attribute the scripts read (see `MEMORY.md` for the id map).
 - `js/supa.js` (both sites): fetches `/api/config`, creates the Supabase client, exports `isFresh` (10 s rule).
 - **customer-web `js/spaces.js`:** loads `facilities`/`slots`/`camera_heartbeats`, Realtime channel on `slots` and
-  `camera_heartbeats`, 30 s safety refetch, 1 s render timer, search filter, hash routes `#near`, `#slots/<id>`,
-  `#services` (legacy `?id=epcet` still opens the map).
+  `camera_heartbeats`, 30 s safety refetch, 1 s render timer, search, hash routes `#near`, `#slots/<id>`, `#services`
+  (legacy `?id=epcet` still opens the map). "Full" and "Last slot!" only when no bay is unknown.
 - **admin-web `js/login.js`:** Supabase email/password sign-in, redirect if already signed in, localhost-only preview button.
 - **admin-web `js/dashboard.js`:**
-  - Route guard (no session → `login.html`), `onAuthStateChange`, sign-out.
-  - Realtime on `slots`, `camera_heartbeats`, `parking_sessions`, `review_items`.
-  - Manual bay override (`slots.status` = `available` | `occupied` | `unknown` only).
+  - Route guard (no session → `login.html`), sign-out. Realtime on `slots`, `camera_heartbeats`, `parking_sessions`,
+    `review_items`. Manual bay override (`slots.status` = `available` | `occupied` | `unknown` only).
   - **Slot camera off → bays `unknown`:** Stop on `slots` (never on a gate camera) blanks the tiles at once and sends one
     batched `slots` update. Silence over 10 s, or opening the page with the camera off, blanks this screen only (no write).
     Runs on the live → offline change, never on every tick, so a bay set by hand while the camera is off stays.
   - 3-mode camera streamer: roles `entrance`, `slots`, `exit` → uploads `live-frames/epcet/{role}.jpg` (one at
     a time, 250 ms rest, centered 16:9 crop; slots 640 px @ 0.65, gates 1024 px @ 0.75). `camera_heartbeats` every 3 s in
-    parallel, but ONLY after a delivered frame, or a dead upload would look alive (invariant 4).
-  - **Fast Direct URL** (optional, `localStorage` `pa-direct-url`): POSTs the JPEG to `{url}/api/v1/ingest/{role}` with the
-    operator's sign-in token; any failure falls back to Storage for 5 s. Through a tunnel only that endpoint answers.
+    parallel, but ONLY after a delivered frame from a live, unmuted, playing camera, or a dead one looks alive (invariant 4).
+  - **Local Backend URL** (optional, `localStorage` `pa-direct-url`; https or this computer only): POSTs the JPEG to
+    `{url}/api/v1/ingest/{role}` with the operator's sign-in token; any failure falls back to Storage for 5 s.
   - **Auto-Detect Slots:** uploads the frame, then `live-frames/epcet/detect_slots_request.json` **with JPEG MIME**
     (bucket only accepts `image/jpeg`); backend writes `slots.polygon`; 8 s timeout with fallback message.
-  - **Polygon Editor:** `Auto-Place 2×5 Grid`, draggable corners (pointer capture, `touch-action: none`), Reload, Save.
-    Coordinates are 0–1 fractions of the visible 16:9 frame.
-  - Sessions table (IST times, live durations), Review Queue (signed `plate-crops` URLs, approve/correct/resolve),
-    entrance QR (generate, download PNG, print via `vendor/qrcode.js`).
-  - Review reasons: `REASONS` maps the backend codes (`rules.py` `REASON_*`) plus the preview demo codes; `.r-<code>` chips.
+  - **Polygon Editor:** `Auto-Place 2×5 Grid`, draggable corners (`touch-action: none`), Reload, Save; 0–1 fractions of the frame.
+  - Sessions table (IST times, live durations), entrance QR (`vendor/qrcode.js`), Review Queue (signed `plate-crops` URLs,
+    approve/correct/resolve); `REASONS` maps the backend codes (`rules.py` `REASON_*`) plus demo codes; `.r-<code>` chips.
 
 ## Design system
 Teammate's UI (asphalt surfaces, Big Shoulders Display / Manrope / IBM Plex Mono, cards, chips, floating tab dock,

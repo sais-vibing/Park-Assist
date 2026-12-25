@@ -24,6 +24,9 @@ __pycache__/
 *.mp4
 *.mov
 
+# --- Generated launch videos ---
+brag-output*/
+
 # --- Third-party design references (screenshots we do not own) ---
 docs/references/
 

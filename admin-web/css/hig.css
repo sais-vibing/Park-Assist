@@ -135,7 +135,7 @@ table.sessions td[colspan] { text-align: center !important; padding: var(--s6) v
 .cam-grid { grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr); gap: var(--s2); }
 .cam-panel { padding: var(--s3); gap: 12px; }
 .cam-panel .panel-sub { margin: 0; }
-/* Optional Fast Direct URL: one quiet line until it is opened. */
+/* Optional Local Backend URL: one quiet line until it is opened. */
 .direct { border-top: 1px solid var(--hair); font-size: 13px; color: var(--muted); }
 .direct summary { min-height: 44px; display: flex; align-items: center; gap: var(--s1); cursor: pointer; font-weight: 600; list-style: none; }
 .direct summary::-webkit-details-marker { display: none; }
