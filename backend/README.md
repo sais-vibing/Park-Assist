@@ -6,11 +6,13 @@ FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the ba
 |---|---|
 | `rules.py` | Pure business rules: UTC/IST time, exact `duration_seconds`, Indian plate normalization + quality gate, `SlotDebouncer` (2 occupied / 3 empty frames), `PlateVoter` (3 agreeing reads, 15 s cooldown), entry/exit routing. |
 | `db.py` | Supabase client + session state machine: `process_entry`, `process_exit`, review items with plate crops, slot status, camera heartbeats. |
-| `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (COCO YOLO for angled cameras + YOLO-OBB for straight-down cameras, occupancy by footprint overlap), `detect_slot_polygons` (OpenCV painted-line bay finder), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
+| `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (COCO YOLO for angled cameras + YOLO-OBB for straight-down cameras, occupancy by footprint overlap), `detect_slot_polygons` (painted-line bay finder: fast path for straight-down views, then `bay_finder.py`), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
+| `bay_finder.py` | Bays from any camera angle: painted strips → vanishing points → homography → 2×5 grid (OpenCV + NumPy). |
 | `main.py` | FastAPI: `GET /health`, `POST /api/v1/test-frame/{role}`, `POST /api/v1/auto-detect-slots`, `POST /api/v1/ingest/{role}`. |
 | `run.py` | One launcher: 3 worker threads + the API on `http://127.0.0.1:8000`. |
 | `tests/test_rules.py` | Tests for the rules and the entry/exit routing (fake Supabase, no models needed). |
 | `tests/test_vision.py` | Auto-detect tests: synthetic 2×5 lots, blank/noise/partial fallbacks, the trigger handler, the endpoint. |
+| `tests/test_bay_finder.py` | Synthetic lots from many camera angles, hidden dividers, and look-alikes that must be refused (no models). |
 | `tests/test_live_path.py` | Phone frame to database: pushes, Storage fallback, batched writes, sign-in, tunnel guard, OCR skipping. |
 | `tests/test_slot_detector.py` | Occupancy logic (no models) plus real-image checks on `data\test_slots\` (skipped when the images or weights are absent). |
 | `scripts/train_slot_detector.py` | Experiment: fine-tune YOLO on the two mall-garage photos and benchmark it against the live detector (see section 7). |
@@ -126,11 +128,15 @@ any corner. If nothing comes back within 8 s, the page says so: use **Auto-Place
 11:05:40 [slots] AUTO-DETECT failed: Could not detect clear bay lines — use manual grid or drag corners (polygons unchanged)
 ```
 
-- Run it on an **empty** lot. With cars parked on or near the lines it currently refuses and you place the bays by hand.
+- An **empty** lot is safest. Some parked cars are fine, but the first and last divider of both rows must be visible;
+  one hidden divider per row is placed halfway between its neighbours. With cars parked in an oblique view about 1 in 10
+  test views came out loose, so use an empty lot there.
+- A clean result is saved and used **at once**. Look at the bays in the editor straight away; drag corners and Save to correct.
 - The backend must be running (`backend\run.py`); a request left over from before it started is deleted, never run.
 - With `SLOTS_SOURCE=0` or `1` the worker analyses its **own** webcam frame, so the bays match the camera that judges them.
-- What it looks for: a top-down view, row A on the left and row B on the right, each with 6 bright painted divider lines
-  (5 bays). Anything less clean returns `{"ok": false, "reason": "Could not detect clear bay lines — use manual grid or
+- What it looks for, from any camera angle: row A on the left and row B on the right of a driving lane, each with 6
+  bright (white or yellow) divider lines (5 bays, 1 at the far end) and, unless seen straight from above, a painted
+  line along at least one long side. Anything less clean returns `{"ok": false, "reason": "Could not detect clear bay lines — use manual grid or
   drag corners"}` and changes nothing.
 - The request file is uploaded with the label `image/jpeg` because the `live-frames` bucket only accepts that type;
   the backend reads it as JSON.
@@ -154,7 +160,7 @@ Without `-F file=...` it uses the newest `live-frames/epcet/slots.jpg`. Add `?co
 .venv\Scripts\ruff check backend
 ```
 
-97 tests; the 7 real-image tests skip themselves without the photos in `data\test_slots\` and the `models\*.pt` weights.
+151 tests; the 19 real-image tests skip themselves without the photos in `data\test_slots\` and the `models\*.pt` weights.
 
 ## 7. Slot-detector experiment (optional)
 

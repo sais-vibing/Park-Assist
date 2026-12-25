@@ -237,7 +237,9 @@ def store_with(handler):
     return store
 
 
-def test_frame_download_bypasses_the_cdn_and_skips_unchanged_pictures():
+def test_frame_download_bypasses_the_cdn_and_skips_unchanged_pictures(monkeypatch):
+    ticks = iter(range(100))  # the Windows clock can stand still between two instant fake downloads
+    monkeypatch.setattr("db.time.time_ns", lambda: next(ticks))
     requests = []
 
     def handler(request):

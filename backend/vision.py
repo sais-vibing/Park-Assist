@@ -841,7 +841,10 @@ def _is_convex(poly) -> bool:
 
 
 def detect_slot_polygons(frame_bgr) -> dict:
-    """Find the 10 bays (A1-A5 left, B1-B5 right) from painted lines in a top-down slot-camera frame.
+    """Find the 10 bays (A1-A5 left, B1-B5 right, 1 at the far end) from painted lines, from any camera angle.
+
+    A straight-down view takes the fast path; everything else (garage, oblique pole camera, rotated or tilted view)
+    goes through the perspective search in bay_finder.py.
 
     Returns {"ok": True, "polygons": {"A1": [[x, y] x4], ...}} with corners TL, TR, BR, BL in 0..1
     frame coordinates (the same shape as the admin "Auto-Place 2x5 Grid"), or
@@ -850,6 +853,61 @@ def detect_slot_polygons(frame_bgr) -> dict:
     """
     if frame_bgr is None or getattr(frame_bgr, "ndim", 0) != 3 or min(frame_bgr.shape[:2]) < 64:
         return _fail()
+    upright = _detect_overhead(frame_bgr)
+    if upright["ok"] and _on_paint(frame_bgr, upright["polygons"]):
+        return upright
+    import bay_finder
+
+    bays = bay_finder.find_bays(frame_bgr, _vehicle_outlines)
+    if bays is None:
+        return _fail()  # also when the fast path had an answer: it did not follow the paint
+    return {"ok": True, "polygons": {k: [[round(float(v), 4) for v in corner] for corner in bay]
+                                     for k, bay in bays.items()}}
+
+
+def _vehicle_outlines(frame) -> list[list[list[float]]]:
+    """Corner polygons of parked vehicles, so that their shiny edges are not read as paint. Never fails."""
+    if _yolo is None and not (MODELS / "yolo26n.pt").is_file():
+        return []  # do not start a download just for this
+    try:
+        return [v["corners"] for v in detect_slot_vehicles(frame)[0]]
+    except Exception as err:  # noqa: BLE001 - the bays of an empty lot can be found without the models
+        log("slots", f"AUTO-DETECT continues without vehicle detection: {err}")
+        return []
+
+
+def _on_paint(frame_bgr, polygons: dict[str, list]) -> bool:
+    """Do upright polygons follow the paint? Every divider must; a row edge must too, unless it is not painted at all.
+
+    Why: the fast path gives a row ONE left and ONE right x, so on a slightly turned camera the rails cut across it.
+    """
+    import cv2
+    import numpy as np
+
+    h, w = frame_bgr.shape[:2]
+    mask = _paint_mask(cv2.GaussianBlur(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY), (5, 5), 0))
+    if mask is None:
+        return False
+    slack = 2 * max(1, round(0.0015 * max(h, w))) + 1
+    mask = cv2.dilate(mask, np.ones((slack, slack), np.uint8))
+    around = cv2.dilate(mask, np.ones((1, round(0.05 * w) | 1), np.uint8))  # is there a rail close by at all?
+
+    def share(start, stop, mask=mask) -> float:
+        points = np.linspace(start, stop, 62)[1:-1] * [w - 1, h - 1]
+        x, y = points.round().astype(int).T
+        return float((mask[y, x] > 0).mean())
+
+    for row in ROWS:
+        bays = [polygons[f"{row}{pos + 1}"] for pos in range(BAYS_PER_ROW)]
+        dividers = [share(bay[0], bay[1]) for bay in bays] + [share(bays[-1][3], bays[-1][2])]
+        rails = [(bays[0][0], bays[-1][3]), (bays[0][1], bays[-1][2])]
+        if min(dividers) < 0.75 or any(share(*rail) < 0.9 and share(*rail, around) > 0.5 for rail in rails):
+            return False
+    return True
+
+
+def _detect_overhead(frame_bgr) -> dict:
+    """Fast path for a straight-down camera: dividers horizontal, row edges vertical in the picture."""
     h, w = frame_bgr.shape[:2]
     horizontal, vertical = _line_segments(frame_bgr)
     columns = _split_columns(horizontal, w)

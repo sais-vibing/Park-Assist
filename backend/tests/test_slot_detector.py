@@ -11,6 +11,8 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 np = pytest.importorskip("numpy")
 
+from test_bay_finder import photograph
+
 import vision  # imported after importorskip on purpose
 from scripts import train_slot_detector as lab
 
@@ -141,50 +143,131 @@ def occupied(detector, name):
     return sorted(bay for bay, taken in detector.raw_occupancy(load(name)).items() if taken)
 
 
-def assert_on_painted_lines(polys, w, h):
-    # Painted dividers measured on the photo (pixels): rows A x 185-616, B x 1086-1518.
-    dividers = [70, 238, 402, 569, 729, 887]
-    for row, (x0, x1) in (("A", (185, 616)), ("B", (1086, 1518))):
-        for pos in range(5):
-            (tlx, tly), (trx, _), (_, bry), _ = [(x * w, y * h) for x, y in polys[f"{row}{pos + 1}"]]
-            assert abs(tlx - x0) < 15 and abs(trx - x1) < 15
-            assert abs(tly - dividers[pos]) < 12 and abs(bry - dividers[pos + 1]) < 12
+# Painted corners measured by eye on empty_lot.png / three_cars.png (pixels): per row the left and right end of each
+# of the 6 dividers, top to bottom. The outer rails are not quite parallel.
+LOT_PAINT = {
+    "A": [((203, 72), (618, 73)), ((197, 237), (617, 237)), ((190, 404), (616, 402)), ((185, 572), (616, 569)),
+          ((178, 735), (615, 730)), ((173, 889), (615, 886))],
+    "B": [((1083, 73), (1503, 73)), ((1084, 239), (1509, 237)), ((1086, 405), (1514, 403)),
+          ((1087, 571), (1519, 570)), ((1088, 728), (1525, 729)), ((1089, 887), (1529, 887))],
+}
+LOT_CORNERS = {f"{row}{i + 1}": np.array([*paint[i], *paint[i + 1][::-1]], float)
+               for row, paint in LOT_PAINT.items() for i in range(5)}
+# The numbers painted in the garage run the other way: A1-A5 / B1-B5 count from the far end.
+MALL_NUMBERS = dict(zip(LOT_CORNERS,
+                        ["05", "04", "03", "02", "1", "10", "09", "08", "07", "06"]))
+
+
+def corner_error(polygons, truth, width, height):
+    """Largest corner distance in pixels; `truth` in pixels."""
+    assert sorted(polygons) == sorted(truth)
+    return max(np.linalg.norm(np.array(polygons[k]) * [width, height] - truth[k], axis=1).max() for k in truth)
+
+
+def auto_detect(name):
+    result = vision.detect_slot_polygons(load(name))
+    assert result["ok"] is True, name
+    return result["polygons"]
 
 
 @needs("empty_lot.png")
 def test_real_empty_lot_bays_match_the_painted_lines():
-    result = vision.detect_slot_polygons(load("empty_lot.png"))
-    assert result["ok"] is True
-    assert_on_painted_lines(result["polygons"], *load("empty_lot.png").shape[1::-1])
+    assert corner_error(auto_detect("empty_lot.png"), LOT_CORNERS, 1672, 941) < 10
 
 
 @needs("three_cars.png")
-def test_real_parked_lot_is_right_or_refused():
-    # Today parked cars make the detector refuse (use an empty lot); a future version may succeed,
-    # but it must then be right, never a wrong layout.
-    result = vision.detect_slot_polygons(load("three_cars.png"))
-    if result["ok"]:
-        assert_on_painted_lines(result["polygons"], *load("three_cars.png").shape[1::-1])
+@needs_models
+def test_real_parked_lot_bays_match_the_painted_lines():
+    assert corner_error(auto_detect("three_cars.png"), LOT_CORNERS, 1672, 941) < 12
+
+
+@needs("mall_empty.jpg")
+def test_real_garage_bays_match_the_painted_lines():
+    truth = {bay: np.array(lab.MALL_BAYS[number]) * [1344, 756] for bay, number in MALL_NUMBERS.items()}
+    assert corner_error(auto_detect("mall_empty.jpg"), truth, 1344, 756) < 14
 
 
 @needs("angled_three_cars.png")
-def test_real_angled_view_falls_back_to_manual():
-    assert vision.detect_slot_polygons(load("angled_three_cars.png"))["ok"] is False
+@needs_models
+def test_real_angled_view_bays_match_the_painted_lines():
+    truth = {bay: np.array(corners) * [1672, 941] for bay, corners in lab.ANGLED_BAYS.items()}
+    assert corner_error(auto_detect("angled_three_cars.png"), truth, 1672, 941) < 20
+
+
+@needs("mall_five_cars.jpg")
+@needs_models
+def test_real_garage_with_the_end_lines_hidden_is_right_or_refused():
+    # Today the cars in 04 and 10 hide the far end lines, so it refuses; a future version may only succeed correctly.
+    result = vision.detect_slot_polygons(load("mall_five_cars.jpg"))
+    if result["ok"]:
+        truth = {bay: np.array(lab.MALL_BAYS[number]) * [1344, 756] for bay, number in MALL_NUMBERS.items()}
+        assert corner_error(result["polygons"], truth, 1344, 756) < 20
+
+
+@needs("empty_lot.png")
+@pytest.mark.parametrize("angles", [(5, 3, 0), (15, -15, 0), (30, 25, -8), (45, 0, 0), (45, 35, 0), (50, -35, 8)],
+                         ids=lambda a: "pitch{}_yaw{}_roll{}".format(*a))
+def test_real_lot_seen_from_other_angles(angles, monkeypatch):
+    monkeypatch.setattr(vision, "_vehicle_outlines", lambda frame: [])  # the lot is empty
+    picture, truth = photograph(load("empty_lot.png"), LOT_CORNERS, *angles)
+    result = vision.detect_slot_polygons(picture)
+    assert result["ok"] is True
+    assert corner_error(result["polygons"], truth, *picture.shape[1::-1]) < 9
+
+
+@needs("mall_empty.jpg", "empty_lot.png")
+def test_real_photos_that_do_not_show_the_whole_lot_are_refused():
+    garage, lot = load("mall_empty.jpg"), load("empty_lot.png")
+    for part in (garage[:378], garage[330:], garage[:, :640], lot[:, :800], lot[:740], lot[160:]):
+        assert vision.detect_slot_polygons(part)["ok"] is False
+
+
+@needs("empty_lot.png", "mall_empty.jpg")
+@needs_models
+def test_endpoint_on_real_photos_and_a_tilted_view():
+    import time
+
+    from fastapi.testclient import TestClient
+
+    import main
+
+    vision.detect_slot_vehicles(load("empty_lot.png"))  # load the models first, as the running slots worker does
+    client = TestClient(main.app, base_url="http://127.0.0.1")
+    tilted, _ = photograph(load("empty_lot.png"), LOT_CORNERS, 40, 20, 0)
+    for picture in (load("empty_lot.png"), load("mall_empty.jpg"), tilted):
+        files = {"file": ("lot.png", cv2.imencode(".png", picture)[1].tobytes(), "image/png")}
+        started = time.perf_counter()
+        res = client.post("/api/v1/auto-detect-slots", files=files)
+        assert time.perf_counter() - started < 6  # the admin page waits 8 s; normally well under 1 s
+        body = res.json()
+        assert res.status_code == 200 and body["ok"] is True and len(body["polygons"]) == 10
+        assert all(0 <= v <= 1 for polygon in body["polygons"].values() for corner in polygon for v in corner)
+        assert all(cv2.isContourConvex(np.array(p, np.float32)) for p in body["polygons"].values())
 
 
 @needs("empty_lot.png", "three_cars.png")
 @needs_models
 def test_real_images_report_exact_occupancy():
-    detector = vision.SlotDetector(vision.detect_slot_polygons(load("empty_lot.png"))["polygons"])
+    detector = vision.SlotDetector(auto_detect("empty_lot.png"))
     assert occupied(detector, "empty_lot.png") == []
     assert occupied(detector, "three_cars.png") == ["A2", "A4", "B3"]
     assert len(detector.last_vehicles) == 3
 
 
+@needs("mall_empty.jpg", "mall_five_cars.jpg")
+@needs_models
+def test_real_garage_auto_detected_bays_report_exact_occupancy():
+    detector = vision.SlotDetector(auto_detect("mall_empty.jpg"))
+    assert occupied(detector, "mall_empty.jpg") == []
+    taken = occupied(detector, "mall_five_cars.jpg")
+    assert sorted(MALL_NUMBERS[bay] for bay in taken) == ["02", "04", "06", "08", "10"]
+
+
 @needs("angled_three_cars.png")
 @needs_models
-def test_real_angled_cctv_finds_all_three_cars():
-    detector = vision.SlotDetector(lab.ANGLED_BAYS)
+@pytest.mark.parametrize("source", ["by hand", "auto-detected"])
+def test_real_angled_cctv_finds_all_three_cars(source):
+    detector = vision.SlotDetector(lab.ANGLED_BAYS if source == "by hand" else auto_detect("angled_three_cars.png"))
     assert occupied(detector, "angled_three_cars.png") == ["A2", "A4", "B3"]
     assert len(detector.last_vehicles) == 3
     assert all(v["conf"] >= 0.5 for v in detector.last_vehicles)

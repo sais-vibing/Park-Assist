@@ -40,6 +40,8 @@ now; operators see plates, parking sessions and a review queue for anything the 
    `parking_sessions` row; anything uncertain becomes a `review_items` row with a plate crop.
 4. **Auto-Detect Slots.** The Camera tab uploads the frame plus `detect_slots_request.json`; the slots worker finds the
    painted bay lines with OpenCV and writes all 10 `slots.polygon` values, or refuses and leaves the manual tools.
+   It works from any camera angle (straight down, garage, oblique pole camera): the two directions of painted lines
+   give the perspective, the lot is flattened to a plan, and the 2×5 grid found there is projected back.
 5. **Display.** Both sites subscribe to Supabase Realtime. The public map re-checks camera freshness every second.
 
 Operator decisions in the Review Queue are stored on the review item (`status`, `resolution_note`) as an audit trail.
@@ -81,7 +83,8 @@ Park-Assist/
 │   ├── rules.py           Pure business rules (time, plates, debounce, voting, entry/exit decisions)
 │   ├── db.py              Supabase reads/writes and the session state machine
 │   ├── vision.py          Frame sources, YOLO + OBB occupancy, bay auto-detect, plate reader, worker loops
-│   ├── tests/             pytest suite (97 tests)
+│   ├── bay_finder.py      Multi-angle bay detection: painted lines → vanishing points → homography → 2×5 grid
+│   ├── tests/             pytest suite (151 tests)
 │   └── requirements.txt · requirements-dev.txt · ruff.toml · .env.example
 ├── supabase/schema.sql    Tables, triggers, RLS, Realtime, private buckets, EPCET seed (idempotent)
 └── docs/brand_kit/        Logos, palette (brand.json), brand board and mockups
@@ -168,8 +171,8 @@ itself is assumed to take 0.12 s. Reproduce with `backend\scripts\benchmark_late
 .venv\Scripts\ruff check backend
 ```
 
-97 tests cover the business rules, the session state machine (with a fake Supabase), occupancy, bay auto-detect, the
-live frame path and the API. Seven real-image tests need the photos in `data\test_slots\` and the `models\*.pt` weights (both git-ignored) and skip
+151 tests cover the business rules, the session state machine (with a fake Supabase), occupancy, bay auto-detect from
+many camera angles (and pictures it must refuse), the live frame path and the API. The 19 real-image tests need the photos in `data\test_slots\` and the `models\*.pt` weights (both git-ignored) and skip
 themselves when those are missing. `requirements-dev.txt` adds `pytest` and `ruff` to the runtime packages.
 
 ## 9. Preview the sites without Supabase

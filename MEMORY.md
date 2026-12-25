@@ -21,7 +21,16 @@ Updated 2026-12-25. Rules and architecture: `CLAUDE.md`. Public overview and set
   Now: overlapped ETag looks at the authenticated Storage URL with a unique `?t=`; one batched upsert for changed bays;
   2 occupied / 3 empty frames spanning ≥ 0.4 s; OCR input capped at 736 px and skipped for unchanged frames; optional
   Fast Direct push (`/api/v1/ingest/{role}`). Env: `SLOT_OCCUPY_FRAMES`, `SLOT_VACATE_FRAMES`, `PLATE_AGREE`, `ADMIN_ORIGIN`.
-  97/97 pytest, ruff clean.
+- **Multi-angle Auto-Detect (2026-12-25).** New `backend/bay_finder.py` behind `detect_slot_polygons()`: overhead, garage and
+  oblique views. Photos, worst corner error: `empty_lot` 7 px, `three_cars` 8 px, `angled_three_cars` 15 px, `mall_empty` 10 px,
+  0.3-1.3 s on the laptop CPU. `mall_five_cars` is refused: cars in 04 and 10 hide the far end lines.
+  Auto-detected polygons give exact occupancy (0 and `A2 A4 B3` on the lot and the angled view; 0 and 02 04 06 08 10 in the mall).
+  440/440 camera warps of `empty_lot` (pitch 0-55°, yaw ±35°, roll -12 to 8°) within 6 px; 0 of 211 non-lot or partial
+  pictures accepted by the new search. 151/151 pytest, ruff clean.
+- **Known weak spot: oblique view WITH parked cars.** 60 further warps of `angled_three_cars`: 39 tight, 14 refused, 7 accepted
+  but loose (worst bay IoU 0.62-0.77: a hidden divider guessed off, or a row edge on the kerb). None of the 7 changed the
+  occupancy. For an oblique camera run Auto-Detect on an empty lot. Refusing layouts with paint inside a bay was tried: it
+  caught none of the 7 and cost good results.
 - NOT yet verified on a real phone or against the live Supabase project (see Next).
 
 ## File map
@@ -51,7 +60,7 @@ admin-web/
   - review: `revSeg` (`[data-f]`), `reviewGrid` (`[data-id]`, `[data-plate]`, `[data-note]`, `[data-act]`).
 - `assets/favicon.svg`, `api/config.js`, `vercel.json`
 
-backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `scripts/`, `tests/`, `requirements.txt`,
+backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `bay_finder.py`, `scripts/`, `tests/`, `requirements.txt`,
 `requirements-dev.txt` (pytest, ruff), `ruff.toml`, `.env.example`.
 
 ## Gotchas
@@ -66,7 +75,13 @@ backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `scripts/`, `te
 - Low cameras: a car parked in front can hide the bottom of the car behind, which then counts for the next bay (seen in a
   crude cut-and-paste full garage: 02 read as 03 with 1 taken). Needs a real full-garage photo; a higher camera avoids it.
 - Local test photos live in `data/test_slots/` (5 files, git-ignored); tests skip per missing photo.
-- Overhead OBB detection scales from the bay polygons; bad polygons → bad occupancy. Auto-Detect needs an empty lot.
+- Overhead OBB detection scales from the bay polygons; bad polygons → bad occupancy.
+- Auto-Detect tolerates some parked cars, but the first and last divider of both rows must be visible; an empty lot is safest.
+  At most one hidden divider per row is inferred (halfway, so off by up to ~0.2 bay if the paint is uneven). It also needs a
+  painted rail on one long side of each row. The older fast path still accepts
+  straight-down lots with 6-8 bays per row. `empty_lot` itself no longer ends on the fast path (its rails are slightly slanted,
+  the new search follows them: 20 px → 7 px, but ~0.4 s instead of ~0.05 s).
+- Auto-Detect numbers from the far end: in the mall photos A1-A5 = painted 05, 04, 03, 02, 1 and B1-B5 = 10, 09, 08, 07, 06.
 - iPhone portrait streams 720×1280; the 16:9 viewfinder is matched by a centered 16:9 crop on the stream AND the
   Auto-Detect canvas (`crop16x9`/`drawCropped`). Polygons saved before `59c3055` on a portrait stream are stale.
 - Her `.view`, `.toast`, `.demo-banner` show via classes (`.on`, `.show`, `body.demo`), not the `hidden` attribute.
@@ -82,7 +97,7 @@ backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `scripts/`, `te
 0. Restart `backend/run.py`, then time a real phone on both paths (Camera tab shows KB and ms per upload).
 1. Real phone: open `dashboard.html#camera` (Slot Monitoring), stream from an iPhone in portrait, confirm the uploaded
    `live-frames/epcet/slots.jpg` matches the viewfinder, drag a corner by touch, Save.
-2. Re-run Auto-Detect (empty lot) or Auto-Place 2×5 and Save polygons (the crop changed in `59c3055`).
+2. Re-run Auto-Detect (empty lot is safest, any angle) or Auto-Place 2×5 and Save polygons (the crop changed in `59c3055`).
 3. Smoke-test the live Vercel sites against Supabase: customer map goes Unknown after 10 s of camera silence,
    operator login/logout, override, review resolve (check the new reason labels on real review items).
 4. Known, localhost-only: at 1440×900 the preview banner pushes the bottom bay labels ~48 px below the fold on

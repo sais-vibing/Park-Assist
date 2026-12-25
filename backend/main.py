@@ -138,7 +138,7 @@ async def auto_detect_slots(file: UploadFile | None = File(None), commit: bool =
         frame, source = vision.decode_jpeg(data), "live-frames slots.jpg"
     if frame is None:
         raise HTTPException(400, "not a readable image (JPEG or PNG)")
-    result = vision.detect_slot_polygons(frame)
+    result = await run_in_threadpool(vision.detect_slot_polygons, frame)  # up to a second: keep /ingest answering
     committed = False
     if commit and result["ok"]:
         get_store().set_slot_polygons(result["polygons"])

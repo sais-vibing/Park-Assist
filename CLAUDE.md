@@ -19,8 +19,13 @@ Smart parking for the EPCET campus (Bengaluru): 10 bays, A1–A5 and B1–B5. Cu
 ## Backend stack (for reference)
 FastAPI · OpenCV (`opencv-python-headless` only, never `opencv-python`) · Ultralytics YOLO `yolo26n.pt` (COCO cars)
 + `yolo26n-obb.pt` (overhead oriented boxes) · PaddleOCR English recogniser `en_PP-OCRv5_mobile_rec` · pytest suite
-in `backend/tests/` (97 tests) · ruff (`backend/ruff.toml`). Runtime packages in `requirements.txt`, test/lint extras in
+in `backend/tests/` (151 tests) · ruff (`backend/ruff.toml`). Runtime packages in `requirements.txt`, test/lint extras in
 `requirements-dev.txt`. Service-role key lives only in the backend `.env`.
+
+**Bay auto-detect** (`detect_slot_polygons()` in `vision.py`) works from any camera angle: a fast path when a
+straight-down answer follows the paint exactly, else `bay_finder.py` (painted strips → two vanishing points → homography → 2×5 grid → back to the photo).
+OpenCV + NumPy only. It must refuse rather than guess: a wrong polygon marks the wrong bay as taken. A = left row,
+B = right row, 1 = far end. When changing it, re-run the look-alike tests in `test_bay_finder.py`, not only the lots.
 
 ## Invariants (never break)
 1. **Public privacy:** `anon` may only `SELECT` `facilities`, `slots`, `camera_heartbeats`. `customer-web` never queries
@@ -74,7 +79,7 @@ shared rule in both, never copy one file over the other. `style.css`, `sound.js`
 ## Tooling rules
 - **Never call Context7** (it hangs). Use Context7-free knowledge or read local code.
 - Git: run from the repository root (or `git -C <repo root>`). Stage explicit paths only.
-- Backend checks: `.venv\Scripts\python -m pytest backend\tests -q` (97 pass) and `.venv\Scripts\ruff check backend`.
+- Backend checks: `.venv\Scripts\python -m pytest backend\tests -q` (151 pass) and `.venv\Scripts\ruff check backend`.
 - Before committing: `git diff --cached --name-only` shows no `.env`, `data/`, `models/`, `docs/references/`;
   grep the staged diff for `service_role`, `sb_secret`, `eyJ` (must find nothing).
 - End commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.

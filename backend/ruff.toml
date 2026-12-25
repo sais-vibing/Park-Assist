@@ -24,7 +24,7 @@ ignore = [
 extend-immutable-calls = ["fastapi.File"]  # `file: UploadFile = File(...)` is the standard FastAPI pattern
 
 [lint.isort]
-known-first-party = ["db", "main", "rules", "vision"]
+known-first-party = ["bay_finder", "db", "main", "rules", "vision"]
 
 [lint.per-file-ignores]
 "tests/*.py" = ["E402"]  # `import vision` comes after pytest.importorskip("cv2") on purpose
