@@ -45,59 +45,67 @@ class Column(NamedTuple):
 
 
 # ================================================================= paint ====
+FLOOR_STEPS = 3  # pixels sampled on the near side of an edge, before the paint starts
+PAINT_STEPS = 6  # the brightest pixel of a strip lies within this many pixels after its edge
+WIDEST_STRIP = round(0.022 * WORK_SIDE)
+PLACES = np.linspace(0.06, 0.94, 11)  # where along a segment its brightness profile is taken
+REMAP_ROWS = 30000  # OpenCV limits remap output to 32767 rows
+
+
+def _brightness_across(light, places, normal) -> np.ndarray:
+    """Brightness at every place, stepping along `normal` from just before the edge: segments x places x steps."""
+    offsets = np.arange(-FLOOR_STEPS, WIDEST_STRIP + 4)
+    xy = places[:, :, None] + normal[:, None, None] * offsets[None, None, :, None]
+    grid = xy.reshape(len(places), -1, 2).astype(np.float32)  # the places side by side, see REMAP_ROWS
+    parts = [cv2.remap(light, part[..., 0], part[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+             for part in np.array_split(grid, len(grid) // REMAP_ROWS + 1)]
+    return np.concatenate(parts).astype(np.float32).reshape(len(places), len(PLACES), len(offsets))
+
+
+def _strip_width(profile) -> tuple[np.ndarray, np.ndarray]:
+    """(median width in pixels, share of places that agree) of the bright strip that starts at each segment."""
+    rise = profile[:, :, FLOOR_STEPS:FLOOR_STEPS + PAINT_STEPS]
+    floor, top = profile[:, :, :FLOOR_STEPS - 1].mean(2), rise.max(2)
+    peak = FLOOR_STEPS + rise.argmax(2)
+    # The strip ends where the brightness falls back below the middle between paint and floor.
+    ended = (profile < ((floor + top) / 2)[:, :, None]) & (np.arange(profile.shape[2]) > peak[:, :, None])
+    width = ended.argmax(2) - FLOOR_STEPS
+    good = (top - floor >= MIN_CONTRAST) & ended.any(2) & (width <= WIDEST_STRIP)
+    width = np.where(good, width, np.nan)
+    with np.errstate(all="ignore"):
+        middle = np.nanmedian(np.where(good.any(1)[:, None], width, 0.0), 1)
+        steady = np.abs(width - middle[:, None]) <= np.maximum(2.0, 0.35 * middle[:, None])
+    return middle, np.minimum(good.mean(1), steady.mean(1))
+
+
 def paint_strips(image, hidden=None) -> Strips:
     """Centre lines of painted strips. Paint = brighter than the floor on BOTH sides, at most ~2 % of the picture wide.
 
     Why: car roofs, walls, kerbs and door frames have one bright side only, so their edges find no partner.
+    `hidden` marks the pixels covered by parked vehicles.
     """
     # min(green, red) keeps white and yellow paint bright, and turns foliage and red lamps dark.
     light = cv2.GaussianBlur(cv2.min(image[:, :, 1], image[:, :, 2]), (3, 3), 0)
     found = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(light)[0]
-    none = Strips(np.zeros((0, 4)), np.zeros(0), np.zeros(0, bool))
-    if found is None:
-        return none
-    ends = found.reshape(-1, 4).astype(np.float64)
+    ends = np.zeros((0, 4)) if found is None else found.reshape(-1, 4).astype(np.float64)
     along = ends[:, 2:] - ends[:, :2]
     length = np.hypot(*along.T)
     keep = length >= 0.012 * WORK_SIDE
     ends, along, length = ends[keep], along[keep], length[keep]
     if len(ends) == 0:
-        return none
-    along /= length[:, None]
+        return Strips(ends, length, np.zeros(0, bool))
+    places = ends[:, None, :2] + along[:, None] * PLACES[None, :, None]
+    along = along / length[:, None]
     normal = np.stack([-along[:, 1], along[:, 0]], 1)
 
-    # Brightness profile across each segment, at 11 places along it, on both sides.
-    widest = round(0.022 * WORK_SIDE)
-    offsets = np.arange(-3, widest + 4)
-    t = np.linspace(0.06, 0.94, 11)
-    places = ends[:, None, :2] + (ends[:, 2:] - ends[:, :2])[:, None] * t[None, :, None]
-    best_shift, best_votes = np.zeros(len(ends)), np.zeros(len(ends))
+    # An edge may be either side of its strip: look both ways and move it to the middle of the better one.
+    shift, votes = np.zeros(len(ends)), np.zeros(len(ends))
     for side in (1.0, -1.0):
-        xy = places[:, :, None] + side * normal[:, None, None] * offsets[None, None, :, None]
-        # OpenCV limits remap output to 32767 rows, so put the 11 places side by side.
-        grid = xy.reshape(len(ends), -1, 2).astype(np.float32)
-        profile = np.concatenate([
-            cv2.remap(light, part[..., 0], part[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            for part in np.array_split(grid, len(grid) // 30000 + 1)]).astype(np.float32)
-        profile = profile.reshape(len(ends), len(t), len(offsets))
-        floor = profile[:, :, :2].mean(2)
-        top = profile[:, :, 3:9].max(2)
-        half = (floor + top) / 2
-        peak = 3 + profile[:, :, 3:9].argmax(2)
-        fallen = (profile < half[:, :, None]) & (offsets[None, None] > (peak - 3)[:, :, None])
-        width = fallen.argmax(2) - 3
-        good = (top - floor >= MIN_CONTRAST) & fallen.any(2) & (width <= widest)
-        votes = good.mean(1)
-        width = np.where(good, width, np.nan)
-        with np.errstate(all="ignore"):
-            middle = np.nanmedian(np.where(good.any(1)[:, None], width, 0.0), 1)
-            steady = (np.abs(width - middle[:, None]) <= np.maximum(2.0, 0.35 * middle[:, None])).mean(1)
-        votes = np.minimum(votes, steady)
-        better = votes > best_votes
-        best_votes = np.where(better, votes, best_votes)
-        best_shift = np.where(better, side * (middle - 0.5) / 2, best_shift)
-    keep = best_votes >= 0.5
-    ends = ends + np.tile(normal * best_shift[:, None], 2)
+        width, agree = _strip_width(_brightness_across(light, places, side * normal))
+        shift = np.where(agree > votes, side * (width - 0.5) / 2, shift)
+        votes = np.maximum(agree, votes)
+    keep = votes >= 0.5
+    ends = ends + np.tile(normal * shift[:, None], 2)
     clear = np.ones(len(ends), bool)
     if hidden is not None:
         x, y = (np.clip(places[..., k].astype(int), 0, light.shape[1 - k] - 1) for k in (0, 1))
@@ -279,19 +287,69 @@ def _groups(values, weights, gap) -> np.ndarray:
     return np.array(out).reshape(-1, 2)
 
 
+def _column_edges(dividers_plan, rails_plan, gap) -> np.ndarray:
+    """Plan x of possible column edges: painted rails, or the places where several dividers stop."""
+    d, r = dividers_plan, rails_plan
+    stops = _groups(np.concatenate([d[:, 0], d[:, 2]]), np.ones(2 * len(d)), 2 * gap)
+    rails = _groups((r[:, 0] + r[:, 2]) / 2, np.abs(r[:, 3] - r[:, 1]), 2 * gap)
+    edges = np.concatenate([group[np.argsort(-group[:, 1])[:16], 0] for group in (stops[stops[:, 1] >= 3], rails)])
+    return _groups(edges, np.ones(len(edges)), gap)[:, 0]
+
+
+class Rungs(NamedTuple):
+    """What the paint says about every possible divider height, between one left and one right edge."""
+
+    solid: np.ndarray  # clearly a painted divider
+    doubtful: np.ndarray  # mostly under a vehicle, but it may be one
+    hidden: np.ndarray  # share that no camera could see: vehicle or outside the picture
+    worth: np.ndarray  # score
+    carries_on: np.ndarray  # painted share just outside the left and the right edge
+
+
+def _judge_rungs(across: Chart, left, right) -> Rungs | None:
+    """None when too few dividers are painted between these edges."""
+    width = right - left
+    paint, seen, maybe = (v[:, 0] for v in across.share([left + 0.02 * width], [right - 0.02 * width]))
+    solid = (paint >= 0.6) & (seen >= 0.2)
+    if solid.sum() < BAYS - 1:
+        return None
+    # A bay ends where its dividers end: paint that carries on means this is only a slice of the row.
+    more, shown, _ = across.share([left - 0.15 * width, right + 0.04 * width],
+                                  [left - 0.04 * width, right + 0.15 * width])
+    carries_on = np.where(shown >= 0.5, more, 0.0)
+    # ...and they do reach it: a kerb next to the row is not its edge.
+    tip, shown, _ = across.share([left + 0.03 * width, right - 0.09 * width],
+                                 [left + 0.09 * width, right - 0.03 * width])
+    falls_short = np.where(shown >= 0.5, 1 - tip, 0.0)
+    # Mostly under a vehicle: believed only if it also shows beside the car or reaches both edges of the row,
+    # which a sill or roof edge does not.
+    tips = across.share([left + 0.02 * width, right - 0.15 * width], [left + 0.15 * width, right - 0.02 * width])[2]
+    beside = (seen >= 0.06) & (paint >= 0.5) & (maybe >= 0.45)
+    doubtful = ~solid & (seen < 0.6) & (beside | ((maybe >= 0.6) & (tips.min(1) >= 0.5)))
+    worth = np.maximum(paint * np.sqrt(seen), 0.5 * maybe * doubtful) - 0.25 * (carries_on + falls_short).sum(1)
+    return Rungs(solid, doubtful, 1 - seen, worth, carries_on)
+
+
+def _rail_score(down: Chart, sides, first, last) -> float:
+    """Reward painted long sides of a row that runs from `first` to `last`; a rail that goes on beyond costs."""
+    pitch = (last - first) / BAYS
+    rail, visible, _ = down.share([first, first - 0.5 * pitch, last + 0.1 * pitch],
+                                  [last, first - 0.1 * pitch, last + 0.5 * pitch])
+    rail, visible = rail[sides], visible[sides]
+    painted = np.where(visible[:, 0] >= 0.15, rail[:, 0], 0.5)
+    beyond = np.where(visible[:, 1:] >= 0.5, rail[:, 1:], 0.0) * painted[:, None]
+    return 0.4 * painted.sum() - 0.25 * beyond.sum()
+
+
 def _columns(view: View) -> list[Column]:
-    """Every spot in the plan where 6 dividers between two edges look like 5 bays."""
-    d, r = view.dividers_plan, view.rails_plan
+    """Every spot in the plan where 6 dividers between two edges look like 5 bays, best first."""
+    d = view.dividers_plan
     gap = 0.004 * WORK_SIDE
     levels = _groups((d[:, 1] + d[:, 3]) / 2, np.abs(d[:, 2] - d[:, 0]), gap)
     levels = np.sort(levels[np.argsort(-levels[:, 1])[:60], 0])
     if len(levels) < BAYS + 1:
         return []
-    # Column edges: painted rails, or the places where several dividers stop.
-    stops = _groups(np.concatenate([d[:, 0], d[:, 2]]), np.ones(2 * len(d)), 2 * gap)
-    rails = _groups((r[:, 0] + r[:, 2]) / 2, np.abs(r[:, 3] - r[:, 1]), 2 * gap)
-    edges = np.concatenate([group[np.argsort(-group[:, 1])[:16], 0] for group in (stops[stops[:, 1] >= 3], rails)])
-    edges = _groups(edges, np.ones(len(edges)), gap)[:, 0]
+    edges = _column_edges(d, view.rails_plan, gap)
     reach = 0.3 * (edges[-1] - edges[0])
     across = Chart(view, view.divider_map, levels, edges[0] - reach, edges[-1] + reach, True)
     reach = 0.3 * (levels[-1] - levels[0])
@@ -299,50 +357,39 @@ def _columns(view: View) -> list[Column]:
     found = []
     for i, j in itertools.combinations(range(len(edges)), 2):
         left, right = edges[i], edges[j]
-        width = right - left
-        if width < 0.06 * WORK_SIDE:
+        if right - left < 0.06 * WORK_SIDE:
             continue
-        paint, seen, maybe = (v[:, 0] for v in across.share([left + 0.02 * width], [right - 0.02 * width]))
-        solid = (paint >= 0.6) & (seen >= 0.2)
-        if solid.sum() < BAYS - 1:
+        judged = _judge_rungs(across, left, right)
+        if judged is None:
             continue
-        # A bay ends where its dividers end: paint that carries on means this is only a slice of the row.
-        more = across.share([left - 0.15 * width, right + 0.04 * width], [left - 0.04 * width, right + 0.15 * width])
-        carries_on = np.where(more[1] >= 0.5, more[0], 0.0)
-        # ...and they do reach it: a kerb next to the row is not its edge.
-        last = across.share([left + 0.03 * width, right - 0.09 * width], [left + 0.09 * width, right - 0.03 * width])
-        falls_short = np.where(last[1] >= 0.5, 1 - last[0], 0.0)
-        # Mostly under a vehicle: believed only if it also shows beside the car or reaches both edges of the row,
-        # which a sill or roof edge does not.
-        tips = across.share([left + 0.02 * width, right - 0.15 * width], [left + 0.15 * width, right - 0.02 * width])[2]
-        beside = (seen >= 0.06) & (paint >= 0.5) & (maybe >= 0.45)
-        doubtful = ~solid & (seen < 0.6) & (beside | ((maybe >= 0.6) & (tips.min(1) >= 0.5)))
-        worth = np.maximum(paint * np.sqrt(seen), 0.5 * maybe * doubtful) - 0.25 * (carries_on + falls_short).sum(1)
-        ladders = _ladders(levels, solid, doubtful, 1 - seen, worth, carries_on, width)
-        for score, rungs, sure in ladders:
-            first, last, pitch = rungs[0], rungs[-1], (rungs[-1] - rungs[0]) / BAYS
-            rail, visible, _ = down.share([first, first - 0.5 * pitch, last + 0.1 * pitch],
-                                          [last, first - 0.1 * pitch, last + 0.5 * pitch])
-            rail, visible = rail[[i, j]], visible[[i, j]]
-            painted = np.where(visible[:, 0] >= 0.15, rail[:, 0], 0.5)
-            beyond = np.where(visible[:, 1:] >= 0.5, rail[:, 1:], 0.0) * painted[:, None]
-            score += 0.4 * painted.sum() - 0.25 * beyond.sum()
-            found.append(Column(left, right, tuple(rungs), tuple(sure), float(score)))
-    found.sort(key=lambda c: -c.score)
-    kept: list[Column] = []
-    for c in found:  # near-copies would crowd out the other column
+        for score, heights, seen in _ladders(levels, judged, right - left):
+            score += _rail_score(down, [i, j], heights[0], heights[-1])
+            found.append(Column(left, right, tuple(heights), tuple(seen), float(score)))
+    return _without_near_copies(sorted(found, key=lambda c: -c.score))
+
+
+def _without_near_copies(columns: list[Column], most: int = 40) -> list[Column]:
+    """The first `most` clearly different columns: near-copies of the best row would crowd out the other row."""
+    def alike(c, k):
         pitch = (c.levels[-1] - c.levels[0]) / BAYS
-        if len(kept) < 40 and not any(abs(c.left - k.left) + abs(c.right - k.right) < 0.1 * (c.right - c.left)
-                                      and np.abs(np.subtract(c.levels, k.levels)).max() < 0.3 * pitch for k in kept):
-            kept.append(c)
+        return (abs(c.left - k.left) + abs(c.right - k.right) < 0.1 * (c.right - c.left)
+                and np.abs(np.subtract(c.levels, k.levels)).max() < 0.3 * pitch)
+
+    kept: list[Column] = []
+    for column in columns:
+        if len(kept) == most:
+            break
+        if not any(alike(column, k) for k in kept):
+            kept.append(column)
     return kept
 
 
-def _ladders(levels, solid, doubtful, hidden, worth, carries_on, width) -> list[tuple]:
+def _ladders(levels, judged: Rungs, width) -> list[tuple]:
     """Sets of 6 evenly spaced dividers: (score, positions, seen or not). Both ends must be clearly painted.
 
     An interior divider under a vehicle may be a doubtful strip, or missing altogether (at most one of those).
     """
+    solid, doubtful, hidden, worth, carries_on = judged
     ys, sure = levels.tolist(), np.flatnonzero(solid).tolist()
     out = []
     for i, j in itertools.combinations(sure, 2):
@@ -353,21 +400,20 @@ def _ladders(levels, solid, doubtful, hidden, worth, carries_on, width) -> list[
         used, missing = [i, j], 0
         for k in range(1, BAYS):
             wanted = ys[i] + k * pitch
-            for group, share in ((solid, 1.0), (doubtful, 0.6)):
-                options = [m for m in range(i + 1, j) if group[m] and abs(ys[m] - wanted) <= 0.3 * pitch]
-                if options:
-                    m = min(options, key=lambda m: abs(ys[m] - wanted) / pitch - 0.5 * worth[m])
-                    rungs.append(ys[m])
-                    seen.append(True)
-                    total += worth[m] if share == 1.0 else 0.6
-                    if share == 1.0:
-                        used.append(m)
-                    break
-            else:
+            near = [m for m in range(i + 1, j) if abs(ys[m] - wanted) <= 0.3 * pitch]
+            options = [m for m in near if solid[m]] or [m for m in near if doubtful[m]]
+            if not options:
                 rungs.append(math.nan)
                 seen.append(False)
                 total += 0.4
                 missing += 1
+                continue
+            m = min(options, key=lambda m: abs(ys[m] - wanted) / pitch - 0.5 * worth[m])
+            rungs.append(ys[m])
+            seen.append(True)
+            total += worth[m] if solid[m] else 0.6
+            if solid[m]:
+                used.append(m)
         if missing > 1:
             continue
         rungs.append(ys[j])
@@ -533,6 +579,10 @@ def _polygons(view: View, column: Column) -> list[np.ndarray] | None:
                                      view.inverse)[0] for i in range(BAYS)]
 
 
+def _area(quad) -> float:
+    return cv2.contourArea(quad.astype(np.float32))
+
+
 def _fit_in_frame(quad, width, height) -> np.ndarray | None:
     """Move corners that lie outside the picture to its border, along the divider or the rail they belong to.
 
@@ -559,7 +609,7 @@ def _fit_in_frame(quad, width, height) -> np.ndarray | None:
             choices.append([p for p in (slide(quad[i], quad[across]), slide(quad[i], quad[along])) if p is not None])
     options = [np.array(corners) for corners in itertools.product(*choices)]
     options = [o for o in options if cv2.isContourConvex(o.astype(np.float32))]
-    return max(options, key=lambda o: cv2.contourArea(o.astype(np.float32)), default=None)
+    return max(options, key=_area, default=None)
 
 
 def _valid(quads: dict[str, np.ndarray], width, height) -> bool:
@@ -578,27 +628,15 @@ def _valid(quads: dict[str, np.ndarray], width, height) -> bool:
     return total >= 0.06 * width * height and overlap < 0.03 * total
 
 
-def find_bays(frame, find_vehicles=lambda frame: []) -> dict[str, np.ndarray] | None:
-    """{'A1': 4 x 2 corners in 0..1, ...} or None. `find_vehicles(frame)` -> corner polygons in pixels, run lazily."""
-    scale = WORK_SIDE / max(frame.shape[:2])
-    image = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
-    height, width = image.shape[:2]
-    strips = paint_strips(image)
-    if len(strips.ends) < 14:  # 2 x 6 dividers + 2 rails: no such picture needs the vehicle model
-        return None
-    hidden = np.zeros((height, width), np.uint8)
-    for corners in find_vehicles(frame):
-        cv2.fillConvexPoly(hidden, np.round(np.array(corners) * scale).astype(np.int32), 1)
-    hidden = hidden.astype(bool)
-    if hidden.any():
-        strips = paint_strips(image, hidden)
-    centre = np.array([width / 2, height / 2])
+def _best_reading(strips: Strips, hidden, shape) -> tuple[View, Column, Column] | None:
+    """Try every pair of vanishing points as (rails, dividers); the view and the two rows of the best 2 x 5 lot."""
+    centre = np.array([shape[1] / 2, shape[0] / 2])
     points = vanishing_points(strips, centre)
-    unit = (strips.ends - np.tile(centre, 2)) / WORK_SIDE
     if not points:
         return None
+    unit = (strips.ends - np.tile(centre, 2)) / WORK_SIDE
     member = _pencil_error(unit, np.array(points)) < np.sin(np.radians(2.0)) + 1.5 / strips.length
-    best, best_view = None, None
+    best_score, best = -math.inf, None
     for i, j in itertools.permutations(range(len(points)), 2):
         H = rectify(points[i], points[j], centre)
         if H is None:
@@ -607,23 +645,38 @@ def find_bays(frame, find_vehicles=lambda frame: []) -> dict[str, np.ndarray] | 
         depth = np.minimum(strips.ends[:, :2] @ H[2, :2], strips.ends[:, 2:] @ H[2, :2]) + H[2, 2]
         floor = depth > 0.12
         rails, dividers = (Strips(*(part[member[k] & floor] for part in strips)) for k in (i, j))
-        if len(dividers.ends) < 10 or len(rails.ends) < 2:
+        if len(dividers.ends) < 2 * BAYS or len(rails.ends) < 2:
             continue
-        view = View(H, rails, dividers, strips.ends[floor & strips.clear], hidden, (height, width))
+        view = View(H, rails, dividers, strips.ends[floor & strips.clear], hidden, shape)
         lot = _best_lot(view, _columns(view))
-        if lot and (best is None or lot[0] > best[0]):
-            best, best_view = lot, view
+        if lot and lot[0] > best_score:
+            best_score, best = lot[0], (view, *lot[1:])
+    return best
+
+
+def find_bays(frame, find_vehicles=lambda frame: []) -> dict[str, np.ndarray] | None:
+    """{'A1': 4 x 2 corners in 0..1, ...} or None. `find_vehicles(frame)` -> corner polygons in pixels, run lazily."""
+    scale = WORK_SIDE / max(frame.shape[:2])
+    image = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+    height, width = image.shape[:2]
+    strips = paint_strips(image)
+    if len(strips.ends) < 2 * (BAYS + 1) + 2:  # 2 x 6 dividers + 2 rails: no such picture needs the vehicle model
+        return None
+    hidden = np.zeros((height, width), np.uint8)
+    for corners in find_vehicles(frame):
+        cv2.fillConvexPoly(hidden, np.round(np.array(corners) * scale).astype(np.int32), 1)
+    hidden = hidden.astype(bool)
+    if hidden.any():
+        strips = paint_strips(image, hidden)
+    best = _best_reading(strips, hidden, (height, width))
     if best is None:
         return None
+    view, *columns = best
     quads = {}
-    for row, column in zip("AB", best[1:]):
-        bays = _polygons(best_view, column)
-        if bays is None:
-            return None
-        for i, quad in enumerate(bays):
-            whole = cv2.contourArea(quad.astype(np.float32))
-            quad = _fit_in_frame(quad, width - 1, height - 1)
-            if quad is None or cv2.contourArea(quad.astype(np.float32)) < 0.4 * whole:
+    for row, column in zip("AB", columns):
+        for i, whole in enumerate(_polygons(view, column) or [None]):
+            quad = None if whole is None else _fit_in_frame(whole, width - 1, height - 1)
+            if quad is None or _area(quad) < 0.4 * _area(whole):
                 return None
             quads[f"{row}{i + 1}"] = quad
     if not _valid(quads, width, height):

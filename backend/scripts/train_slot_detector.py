@@ -192,11 +192,9 @@ def benchmark(weights: Path = EXPERIMENT, repeats: int = 5) -> list[dict]:
 
     trained = YOLO(str(weights))
     detectors = {
-        "pretrained SlotDetector": lambda image, bays: vision.merge_vehicles(
-            vision.detect_coco_vehicles(image, model=vision.load_yolo()), overhead(image, bays)),
+        "pretrained SlotDetector": with_overhead(vision.load_yolo()),
         f"{weights.stem} alone": lambda image, bays: vision.detect_coco_vehicles(image, model=trained),
-        f"{weights.stem} + OBB": lambda image, bays: vision.merge_vehicles(
-            vision.detect_coco_vehicles(image, model=trained), overhead(image, bays)),
+        f"{weights.stem} + OBB": with_overhead(trained),
     }
     rows = []
     for detector, detect in detectors.items():
@@ -218,9 +216,13 @@ def benchmark(weights: Path = EXPERIMENT, repeats: int = 5) -> list[dict]:
     return rows
 
 
-def overhead(image, bays: dict[str, list]) -> list[dict]:
-    size = vision.overhead_imgsz(bays, image.shape[1], image.shape[0])
-    return vision.detect_overhead_vehicles(image, imgsz=size)
+def with_overhead(street_model):
+    """The live SlotDetector's recipe with another street-level model: (image, bays) -> vehicles of both models."""
+    def detect(image, bays: dict[str, list]) -> list[dict]:
+        size = vision.overhead_imgsz(bays, image.shape[1], image.shape[0])
+        return vision.merge_vehicles(vision.detect_coco_vehicles(image, model=street_model),
+                                     vision.detect_overhead_vehicles(image, imgsz=size))
+    return detect
 
 
 def print_table(rows: list[dict]) -> None:

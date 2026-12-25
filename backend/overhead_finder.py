@@ -11,6 +11,7 @@ answer that does not follow the paint (follows_paint), goes to the perspective s
 from __future__ import annotations
 
 import itertools
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -67,83 +68,111 @@ def _split_columns(horizontal, width: int):
     return [s for _, s in centers[: i + 1]], [s for _, s in centers[i + 1:]]
 
 
-def _column_levels(segments, height: int):
-    """Group one column's horizontal segments into divider lines; return 6 fitted lines or None.
+class Divider(NamedTuple):
+    """One painted divider: the line y = slope * x + intercept (so a slightly tilted camera works) and its ends."""
 
-    Each line is (slope, intercept) of y = slope * x + intercept, so a slightly tilted camera works.
-    """
-    mid = float(np.median([(s[0] + s[2]) / 2 for s in segments]))
-    tol = 0.012 * height  # the two edges of one painted line; small, so a car outline next to it stays apart
+    slope: float
+    intercept: float
+    start: float
+    end: float
 
-    def y_at_mid(s):
-        x1, y1, x2, y2 = s
+    def y_at(self, x: float) -> float:
+        return self.slope * x + self.intercept
+
+
+def _group_dividers(segments, mid: float, tolerance: float) -> list[list]:
+    """Segments of the same painted line, top to bottom, judged by their height at x = mid."""
+    def y_at_mid(segment):
+        x1, y1, x2, y2 = segment
         return y1 if x2 == x1 else y1 + (y2 - y1) * (mid - x1) / (x2 - x1)
 
-    clusters: list[list] = []
-    for s in sorted(segments, key=y_at_mid):
-        if clusters and abs(y_at_mid(s) - y_at_mid(clusters[-1][0])) <= tol:  # vs the seed: no chaining
-            clusters[-1].append(s)
+    groups: list[list] = []
+    for segment in sorted(segments, key=y_at_mid):
+        if groups and abs(y_at_mid(segment) - y_at_mid(groups[-1][0])) <= tolerance:  # vs the seed: no chaining
+            groups[-1].append(segment)
         else:
-            clusters.append([s])
+            groups.append([segment])
+    return groups
 
-    def coverage(c, lo: float, hi: float) -> float:
-        """Painted length inside [lo, hi]: worn paint breaks one divider into several segments."""
-        covered, end = 0.0, lo
-        for x1, _, x2, _ in sorted(c):
-            x1, x2 = max(x1, end), min(x2, hi)
-            if x2 > x1:
-                covered, end = covered + x2 - x1, x2
-        return covered
 
-    # Column edges from whole dividers (each cluster's full extent), not single segments: worn paint
-    # makes segments short, while trees and kerb stripes beside a row add short segments further out.
-    extents = [(min(s[0] for s in c), max(s[2] for s in c)) for c in clusters]
-    solid = [e for c, e in zip(clusters, extents) if e[1] > e[0] and coverage(c, *e) >= 0.6 * (e[1] - e[0])]
+def _extent(group) -> tuple[float, float]:
+    return min(s[0] for s in group), max(s[2] for s in group)
+
+
+def _coverage(group, low: float, high: float) -> float:
+    """Painted length inside [low, high]: worn paint breaks one divider into several segments."""
+    covered, end = 0.0, low
+    for x1, _, x2, _ in sorted(group):
+        x1, x2 = max(x1, end), min(x2, high)
+        if x2 > x1:
+            covered, end = covered + x2 - x1, x2
+    return covered
+
+
+def _row_edges(groups) -> tuple[float, float] | None:
+    """Left and right x of the row, or None without enough solid dividers.
+
+    From whole dividers (each group's full extent), not single segments: worn paint makes segments short, while
+    trees and kerb stripes beside a row add short segments further out.
+    """
+    solid = [(start, end) for group, (start, end) in zip(groups, map(_extent, groups))
+             if end > start and _coverage(group, start, end) >= 0.6 * (end - start)]
     if len(solid) < BAYS_PER_ROW + 1:
         return None
-    long_span = float(np.percentile([e[1] - e[0] for e in solid], 75))
-    full = [e for e in solid if e[1] - e[0] >= 0.7 * long_span]
-    x_left = float(np.median([e[0] for e in full]))
-    x_right = float(np.median([e[1] for e in full]))
-    col_width = x_right - x_left
-    if col_width <= 0:
-        return None
-    # A divider runs from one row edge to the other; a car outline stops short of at least one end.
-    reach = 0.1 * col_width
-    strong = [c for c, (start, end) in zip(clusters, extents)
-              if coverage(c, x_left, x_right) >= 0.6 * col_width
-              and start <= x_left + reach and end >= x_right - reach]
-    if not BAYS_PER_ROW + 1 <= len(strong) <= 14:
-        return None
-    lines, starts, ends = [], [], []
-    for c in strong:
-        px = np.array([x for s in c for x in (s[0], s[2])], float)
-        py = np.array([y for s in c for y in (s[1], s[3])], float)
-        slope, intercept = np.polyfit(px, py, 1) if np.ptp(px) > 1 else (0.0, float(py.mean()))
-        lines.append((float(slope), float(intercept)))
-        starts.append(min(s[0] for s in c))
-        ends.append(max(s[2] for s in c))
-    order = sorted(range(len(lines)), key=lambda i: lines[i][0] * mid + lines[i][1])
-    ys = [lines[i][0] * mid + lines[i][1] for i in order]
-    # Pick the 6 lines that form the widest, most evenly spaced ladder (extra lines: a kerb, a car roof).
+    long_span = float(np.percentile([end - start for start, end in solid], 75))
+    full = [(start, end) for start, end in solid if end - start >= 0.7 * long_span]
+    left, right = (float(np.median(side)) for side in zip(*full))
+    return (left, right) if right > left else None
+
+
+def _fit_divider(group) -> Divider:
+    xs = np.array([x for s in group for x in (s[0], s[2])], float)
+    ys = np.array([y for s in group for y in (s[1], s[3])], float)
+    slope, intercept = np.polyfit(xs, ys, 1) if np.ptp(xs) > 1 else (0.0, float(ys.mean()))
+    return Divider(float(slope), float(intercept), *_extent(group))
+
+
+def _best_ladder(dividers: list[Divider], mid: float, height: int) -> list[Divider] | None:
+    """The 6 dividers that form the widest, most evenly spaced ladder (extra lines: a kerb, a car roof)."""
     best_key, best = None, None
-    for combo in itertools.combinations(range(len(order)), BAYS_PER_ROW + 1):
-        gaps = np.diff([ys[i] for i in combo])
+    for rungs in itertools.combinations(sorted(dividers, key=lambda d: d.y_at(mid)), BAYS_PER_ROW + 1):
+        gaps = np.diff([d.y_at(mid) for d in rungs])
         if gaps.min() < 0.04 * height:  # tiny "bays" are not a real layout
             continue
-        cv = float(gaps.std() / gaps.mean())
-        if cv > 0.2:  # uneven spacing is not a row of identical bays
+        unevenness = float(gaps.std() / gaps.mean())
+        if unevenness > 0.2:  # uneven spacing is not a row of identical bays
             continue
-        key = (round((ys[combo[-1]] - ys[combo[0]]) / (0.02 * height)), -cv)
+        key = (round((rungs[-1].y_at(mid) - rungs[0].y_at(mid)) / (0.02 * height)), -unevenness)
         if best_key is None or key > best_key:
-            best_key, best = key, [order[i] for i in combo]
-    if best is None:
+            best_key, best = key, list(rungs)
+    return best
+
+
+def _column_levels(segments, height: int):
+    """One row's 6 dividers, top to bottom, as (slope, intercept), plus its left and right x; None if unclear."""
+    mid = float(np.median([(s[0] + s[2]) / 2 for s in segments]))
+    # The tolerance joins the two edges of one painted line; it is small, so a car outline beside it stays apart.
+    groups = _group_dividers(segments, mid, tolerance=0.012 * height)
+    edges = _row_edges(groups)
+    if edges is None:
+        return None
+    left, right = edges
+    width = right - left
+    # A divider runs from one row edge to the other; a car outline stops short of at least one end.
+    reach = 0.1 * width
+    dividers = [_fit_divider(group) for group in groups
+                if _coverage(group, left, right) >= 0.6 * width
+                and _extent(group)[0] <= left + reach and _extent(group)[1] >= right - reach]
+    if not BAYS_PER_ROW + 1 <= len(dividers) <= 14:  # more than 14 lines is a pattern, not a row of bays
+        return None
+    ladder = _best_ladder(dividers, mid, height)
+    if ladder is None:
         return None
     # A painted row is a rectangle: its dividers start and end at the same x. On an angled camera the
     # dividers shift sideways row by row, and an axis-aligned answer would be wrong, so refuse it.
-    if np.ptp([starts[i] for i in best]) > 0.15 * col_width or np.ptp([ends[i] for i in best]) > 0.15 * col_width:
+    if max(np.ptp([d.start for d in ladder]), np.ptp([d.end for d in ladder])) > 0.15 * width:
         return None
-    return [lines[i] for i in best], x_left, x_right
+    return [(d.slope, d.intercept) for d in ladder], left, right
 
 
 def _snap_x(x: float, vertical, tol: float, min_len: float) -> float:
