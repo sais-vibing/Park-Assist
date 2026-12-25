@@ -238,7 +238,7 @@ def main() -> None:
     from scripts import train_slot_detector as lab  # photos and bays, always from this version
 
     if args.backend.resolve() != HERE:
-        for name in ("vision", "rules", "db"):
+        for name in ("vision", "rules", "db", "frames", "occupancy", "plates", "overhead_finder", "bay_finder"):
             sys.modules.pop(name, None)
         sys.path.insert(0, str(args.backend.resolve()))
         import vision

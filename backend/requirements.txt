@@ -2,7 +2,7 @@
 #   .venv\Scripts\python -m pip install -r backend\requirements.txt
 # For tests and lint add backend\requirements-dev.txt (it includes this file).
 # Tested on Windows 11 / Python 3.11 (CPU only). The Paddle packages are pinned because
-# vision.py relies on their internals (headless-OpenCV shim, oneDNN switch).
+# plates.py relies on their internals (headless-OpenCV shim, oneDNN switch).
 fastapi>=0.115
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9   # FastAPI file uploads (/api/v1/test-frame)
@@ -21,4 +21,4 @@ paddlex==3.8.0
 # NOTE: paddleocr pulls in opencv-contrib-python (a GUI build). Remove it right after installing:
 #   .venv\Scripts\python -m pip uninstall -y opencv-contrib-python opencv-python
 #   .venv\Scripts\python -m pip install --force-reinstall --no-deps opencv-python-headless
-# vision.py tells PaddleX to use the headless cv2 instead (see _accept_headless_opencv).
+# plates.py tells PaddleX to use the headless cv2 instead (see _accept_headless_opencv).
