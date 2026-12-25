@@ -59,10 +59,8 @@ backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `scripts/`, `te
 - Review reason codes written by the backend: `low_confidence_or_invalid_plate`, `duplicate_active_session`,
   `unmatched_exit`, `exit_before_entry`. The localhost preview seeds older demo codes (`unreadable`, `invalid_plate`,
   `duplicate_entry`, `conflict`); `REASONS` and the `.r-*` chips cover both sets.
-- Old and new halves do not mix well: a backend started before the latency pass waits for heartbeats (now every 3 s) to
-  notice a new frame. Restart `backend/run.py` after every pull.
-- Floor of the Supabase path: a round trip is ~200 ms and downloading a just-overwritten frame ~1 s from this laptop, write
-  → Realtime ~0.66 s. That suggests a project region far from India; one in Mumbai (ap-south-1) should cut all of them.
+- Restart `backend/run.py` after every pull: an old backend waits for heartbeats (now every 3 s) to notice a new frame.
+- Floor of the Supabase path from this laptop: round trip ~0.2 s, fresh download ~1 s, write → Realtime ~0.66 s (region?).
 - A stored frame older than 10 s (server clock) is ignored even if the heartbeat is fresh. OCR text with fewer than two
   digits is treated as a sign, not a plate.
 - Low cameras: a car parked in front can hide the bottom of the car behind, which then counts for the next bay (seen in a
@@ -73,7 +71,6 @@ backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `scripts/`, `te
   Auto-Detect canvas (`crop16x9`/`drawCropped`). Polygons saved before `59c3055` on a portrait stream are stale.
 - Her `.view`, `.toast`, `.demo-banner` show via classes (`.on`, `.show`, `body.demo`), not the `hidden` attribute.
 - Her CSS sets `html { scroll-behavior: smooth }`; measure with `scrollTo({ behavior: 'instant' })`.
-- Same-URL hash navigation does not reload the page: force `location.reload()` in tests.
 - Entrance QR needs the public site address typed once (`localStorage` key `pa-public-site`).
 - Facilities have no coordinates and customer `vercel.json` blocks geolocation: no GPS / distances / Maps.
 - `style.css`, `sound.js`, `api/config.js` are byte-identical in both sites; `.plate .ind` and `.sound-toggle` in admin
