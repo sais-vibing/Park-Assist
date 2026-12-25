@@ -53,13 +53,16 @@ function offlineData() {
 }
 
 // ---------------- Live data ----------------
+const LOAD_TIMEOUT = 10_000; // ms; a request that hangs must not stop the later ones
 async function loadLive() {
   const db = state.db;
-  const [f, s, h] = await Promise.all([
+  const answers = Promise.all([
     db.from('facilities').select('id,name,subtitle,city,total_slots,is_active').eq('is_active', true).order('name'),
     db.from('slots').select('id,facility_id,row_label,position,status,updated_at'),
     db.from('camera_heartbeats').select('role,facility_id,last_seen_at,is_active'),
   ]);
+  const tooLate = new Promise((_, fail) => setTimeout(() => fail(new Error('no answer')), LOAD_TIMEOUT));
+  const [f, s, h] = await Promise.race([answers, tooLate]);
   if (f.error || s.error || h.error) throw f.error || s.error || h.error;
   // A Realtime event can overtake this answer: keep whichever row is newer.
   const held = Object.fromEntries(state.slots.map((row) => [row.id, row]));
@@ -139,7 +142,7 @@ function areaCard(f) {
   const total = f.total_slots || c.total;
   const level = areaLevel(c, total);
   const known = level !== 'off';
-  const note = level === 'full' ? 'Full' : c.available === 1 ? 'Last slot!' : '';
+  const note = level === 'full' ? 'Full' : c.available === 1 && !c.unknown ? 'Last slot!' : '';
   return `<article class="card area-card${f.id === state.facilityId ? ' sel' : ''}">
       <div class="ac-top">
         <div>

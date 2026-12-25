@@ -373,6 +373,7 @@ const DIRECT_RETRY = 5000;   // ms on the Supabase path after a failed direct pu
 const DIRECT_TIMEOUT = 2500;
 const BEAT_TIMEOUT = 5000;   // ms; heartbeats are chained, so one that hangs would hold up all later ones
 const UPLOAD_TIMEOUT = 8000; // ms; a lost connection can otherwise stall the stream for minutes
+const DETECT_UPLOAD_TIMEOUT = 45_000; // ms; the Auto-Detect picture is up to 2 MB and is sent once
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function timeLimit(ms) { // AbortSignal.timeout() is missing in older phone browsers
   const stop = new AbortController();
@@ -396,9 +397,9 @@ async function pushDirect(role, blob) {
   });
   if (!res.ok) throw new Error(`backend answered ${res.status}`);
 }
-async function uploadToStorage(path, blob) {
+async function uploadToStorage(path, blob, limit = UPLOAD_TIMEOUT) {
   const upload = S.db.storage.from('live-frames').upload(`${FAC}/${path}`, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
-  const { error } = await Promise.race([upload, sleep(UPLOAD_TIMEOUT).then(() => ({ error: new Error('no answer from Supabase Storage') }))]);
+  const { error } = await Promise.race([upload, sleep(limit).then(() => ({ error: new Error('no answer from Supabase Storage') }))]);
   if (error) throw error;
 }
 // The visible 16:9 crop as a JPEG, so that polygons line up with what the operator sees.
@@ -646,12 +647,12 @@ async function autoDetectSlots() {
   try {
     if (haveCamera) {
       $('polyMsg').textContent = 'Uploading the current frame…';
-      await uploadToStorage('slots.jpg', await grabJpeg(grabCanvas, 1600, 0.9)); // bucket limit: 2 MB
+      await uploadToStorage('slots.jpg', await grabJpeg(grabCanvas, 1600, 0.9), DETECT_UPLOAD_TIMEOUT); // bucket limit: 2 MB
     }
     const body = JSON.stringify({ requested_at: new Date().toISOString(), frame: haveCamera ? 'admin camera' : 'phone stream' });
     // Why labelled image/jpeg: the live-frames bucket only accepts image/jpeg (supabase/schema.sql), and the
     // schema stays unchanged. The backend reads this small file as JSON whatever its label says.
-    await uploadToStorage(DETECT_REQUEST, new Blob([body], { type: 'image/jpeg' }));
+    await uploadToStorage(DETECT_REQUEST, new Blob([body], { type: 'image/jpeg' }), DETECT_UPLOAD_TIMEOUT);
     if (!detect.pending) return; // the bays were faster than the answer to this upload
     $('polyMsg').textContent = 'Finding the painted bay lines… (up to 8 s)';
     detect.timer = setTimeout(() => finishDetect(false), DETECT_TIMEOUT_MS);
