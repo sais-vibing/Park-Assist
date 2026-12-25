@@ -8,18 +8,20 @@ Updated 2026-12-25. Rules and architecture: `CLAUDE.md`. Public overview and set
 - `560bdf2` Teammate's vanilla UI on both sites, wired to live Supabase (her demo export stays in git-ignored
   `data/teammate_ui/`). `8ddd763` no Directions/Maps links. `59c3055` WYSIWYG 16:9 camera crop + phone Camera tab.
   `1cc4d8c` Apple-HIG layout pass (`css/hig.css`).
-- **All UI polish and cleanup tasks are complete.** Repo cleanup commit (2026-12-21): dead CSS left over from her
-  combined driver+admin stylesheet removed from both sites, unused `js/car.js`, customer toast, SVG ids and yellow logos
-  removed (logos kept in `docs/brand_kit/logo/`), review reason codes fixed, backend lint/simplifications,
-  `backend/ruff.toml`, `backend/requirements-dev.txt`, `.gitignore` / `.claudeignore`, README rewrite.
-  Verified by a computed-style diff (every element, old vs new) on every page/state at 1440×900, 390×844 and 844×390:
-  no visual change, 0 console errors, 0 failed requests (local preview, sample data).
+- `b9be69d` All UI polish and the repo cleanup are complete (dead CSS/JS out, review reason codes fixed, README rewrite).
 - **Mall-garage camera + training experiment (2026-12-25).** `footprint()` in `vision.py` now measures the ground band in
   bay depths, not box heights: on the low garage camera the old band put the cars in 02/04 into 03/05 and lost 10. The
-  live detector is now exact on all 5 local photos (50/50 bays, 0 false positives, ~35 ms/frame). 67/67 pytest, ruff clean.
+  live detector is now exact on all 5 local photos (50/50 bays, 0 false positives, ~35 ms/frame).
   `backend/scripts/train_slot_detector.py` builds `data/train_mall/`, trains `models/slot_mall_exp.pt` (15 CPU epochs) and
   prints the benchmark: 4/5 photos alone (misses straight-down cars, like plain `yolo26n`), 5/5 with OBB. No gain, so it is NOT the default;
   opt in for the slot camera only with `SLOT_WEIGHTS=slot_mall_exp.pt` in `backend/.env`.
+- **Latency pass (2026-12-25).** Measured, camera to portals: slots 9.7/13.5 s → 3.4/3.9 s over Supabase, 1.7/1.6 s direct;
+  gate 11.3 s → 6.1 s / 2.3 s (`backend/scripts/benchmark_latency.py`: real workers, simulated network). Causes were 3-5 slow
+  frames in a row, 1280 px uploads, waiting for heartbeats, serial lookups in the frame loop, full-resolution OCR.
+  Now: overlapped ETag looks at the authenticated Storage URL with a unique `?t=`; one batched upsert for changed bays;
+  2 occupied / 3 empty frames spanning ≥ 0.4 s; OCR input capped at 736 px and skipped for unchanged frames; optional
+  Fast Direct push (`/api/v1/ingest/{role}`). Env: `SLOT_OCCUPY_FRAMES`, `SLOT_VACATE_FRAMES`, `PLATE_AGREE`, `ADMIN_ORIGIN`.
+  97/97 pytest, ruff clean.
 - NOT yet verified on a real phone or against the live Supabase project (see Next).
 
 ## File map
@@ -50,13 +52,19 @@ admin-web/
 - `assets/favicon.svg`, `api/config.js`, `vercel.json`
 
 backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `scripts/`, `tests/`, `requirements.txt`,
-`requirements-dev.txt` (pytest, httpx, ruff), `ruff.toml`, `.env.example`.
+`requirements-dev.txt` (pytest, ruff), `ruff.toml`, `.env.example`.
 
 ## Gotchas
 - `live-frames` bucket only accepts `image/jpeg`: the Auto-Detect request JSON is uploaded with JPEG MIME on purpose.
 - Review reason codes written by the backend: `low_confidence_or_invalid_plate`, `duplicate_active_session`,
   `unmatched_exit`, `exit_before_entry`. The localhost preview seeds older demo codes (`unreadable`, `invalid_plate`,
   `duplicate_entry`, `conflict`); `REASONS` and the `.r-*` chips cover both sets.
+- Old and new halves do not mix well: a backend started before the latency pass waits for heartbeats (now every 3 s) to
+  notice a new frame. Restart `backend/run.py` after every pull.
+- Floor of the Supabase path: a round trip is ~200 ms and downloading a just-overwritten frame ~1 s from this laptop, write
+  → Realtime ~0.66 s. That suggests a project region far from India; one in Mumbai (ap-south-1) should cut all of them.
+- A stored frame older than 10 s (server clock) is ignored even if the heartbeat is fresh. OCR text with fewer than two
+  digits is treated as a sign, not a plate.
 - Low cameras: a car parked in front can hide the bottom of the car behind, which then counts for the next bay (seen in a
   crude cut-and-paste full garage: 02 read as 03 with 1 taken). Needs a real full-garage photo; a higher camera avoids it.
 - Local test photos live in `data/test_slots/` (5 files, git-ignored); tests skip per missing photo.
@@ -74,6 +82,7 @@ backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `scripts/`, `te
 - Playwright MCP is not connected; the built-in browser pane was used for all visual checks.
 
 ## Next (verification only; no UI work pending)
+0. Restart `backend/run.py`, then time a real phone on both paths (Camera tab shows KB and ms per upload).
 1. Real phone: open `dashboard.html#camera` (Slot Monitoring), stream from an iPhone in portrait, confirm the uploaded
    `live-frames/epcet/slots.jpg` matches the viewfinder, drag a corner by touch, Save.
 2. Re-run Auto-Detect (empty lot) or Auto-Place 2×5 and Save polygons (the crop changed in `59c3055`).

@@ -6,6 +6,7 @@ import { connect, previewAllowed, PREVIEW_KEY, isFresh } from './supa.js';
 const FAC = 'epcet';
 const ROLES = { entrance: 'Entry', slots: 'Slots', exit: 'Exit' };
 const QR_KEY = 'pa-public-site'; // localStorage: the public site address typed once for the entrance QR
+const DIRECT_KEY = 'pa-direct-url'; // localStorage: optional Fast Direct URL of the backend (Camera tab)
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const normPlate = (p) => String(p || '').toUpperCase().replace(/[\s-]/g, ''); // never swaps O/0 or I/1
@@ -53,6 +54,11 @@ async function loadReviews() {
   if (error) throw error; S.reviews = data;
 }
 
+// A Realtime event already carries the whole row: show it at once instead of asking for the table again (~0.5 s).
+function merge(list, row) {
+  const i = list.findIndex((r) => r.id === row.id);
+  if (i >= 0) list[i] = row; else list.unshift(row); // lists are newest first
+}
 const debounced = {};
 function later(key, fn) { clearTimeout(debounced[key]); debounced[key] = setTimeout(fn, 250); }
 
@@ -68,8 +74,12 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'camera_heartbeats' }, ({ new: row }) => {
       if (row?.role) { S.hb[row.role] = row; renderHeartbeats(); }
     })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'parking_sessions' }, () => later('s', () => loadSessions().then(renderSessions)))
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'review_items' }, () => later('r', () => loadReviews().then(renderReviews)))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'parking_sessions' }, ({ new: row }) => {
+      if (row?.id) { merge(S.sessions, row); renderSessions(); } else later('s', () => loadSessions().then(renderSessions));
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'review_items' }, ({ new: row }) => {
+      if (row?.id) { merge(S.reviews, row); renderReviews(); } else later('r', () => loadReviews().then(renderReviews));
+    })
     .subscribe();
 }
 
@@ -179,7 +189,11 @@ function renderHeartbeats() {
 }
 
 // ---------------- Camera (3 modes) ----------------
-const cam = { stream: null, role: '', streaming: false, timer: null, busy: false, frames: 0, deviceId: '' };
+const cam = {
+  stream: null, role: '', streaming: false, run: 0, frames: 0, deviceId: '',
+  beats: Promise.resolve(), beatAt: -Infinity, // last heartbeat, on the performance.now() clock
+  direct: '', directRetryAt: 0,
+};
 const video = $('video');
 const canvas = document.createElement('canvas');
 const sourceType = () => (matchMedia('(pointer: coarse)').matches ? 'phone' : 'webcam');
@@ -240,53 +254,119 @@ function closeCam() {
   $('sStatus').textContent = 'Idle'; $('sRes').textContent = '—';
 }
 
-async function heartbeat(active) {
-  const row = { role: cam.role, facility_id: FAC, source_type: sourceType(), is_active: active, last_seen_at: new Date().toISOString() };
-  if (S.preview) { S.hb[cam.role] = { ...S.hb[cam.role], ...row }; renderHeartbeats(); return; }
+async function heartbeat(role, active) {
+  const row = { role, facility_id: FAC, source_type: sourceType(), is_active: active, last_seen_at: new Date().toISOString() };
+  if (S.preview) { S.hb[role] = { ...S.hb[role], ...row }; renderHeartbeats(); return; }
   const { error } = await S.db.from('camera_heartbeats').upsert(row, { onConflict: 'role' });
   if (error) throw error;
 }
+// Heartbeats run beside the uploads, never in front of them. They are chained so that a late "alive" can never
+// land after the final "off".
+function beat(role, active) {
+  cam.beats = cam.beats.then(() => heartbeat(role, active)).catch((e) => {
+    if (active && cam.streaming) $('sStatus').textContent = `Heartbeat failed: ${e.message || e}`;
+  });
+}
 
-// Upload ONLY the newest frame, about once a second, overwriting one file per role.
-async function sendFrame() {
-  if (cam.busy || !cam.streaming || !video.videoWidth) return;
-  cam.busy = true;
+// ---- Upload settings per mode. Cars in bays need few pixels (same result on all test photos at 640 px, ~30 KB
+// instead of ~160 KB); plate characters need many, so the gate cameras send a larger, sharper picture.
+const GATE_FRAME = { side: 1024, quality: 0.75 };
+const FRAME = { slots: { side: 640, quality: 0.65 }, entrance: GATE_FRAME, exit: GATE_FRAME };
+const UPLOAD_GAP = 250;      // ms of rest after a Storage upload has finished
+const DIRECT_PERIOD = 300;   // ms from one direct push to the next
+const ERROR_GAP = 1000;      // ms before trying again after a failed upload
+const BEAT_EVERY = 3000;     // ms; customers treat a camera as offline after 10 s
+const DIRECT_RETRY = 5000;   // ms on the Supabase path after a failed direct push
+const DIRECT_TIMEOUT = 2500;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Optional "Fast Direct URL": https only, or this very machine. Anything else would send the sign-in token in the clear.
+function directBase(text) {
   try {
-    // Cap the LONG side at 1280 px (not the width at 960): a landscape 1280x720 frame keeps full
-    // resolution, so a number plate stays large and sharp enough for OCR. ~300-400 KB per frame.
-    // The frame is the same centered 16:9 crop the operator sees, so polygons line up with it.
-    drawCropped(canvas, 1280);
-    const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.8));
-    if (!S.preview) {
-      const { error } = await S.db.storage.from('live-frames').upload(`${FAC}/${cam.role}.jpg`, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
-      if (error) throw error;
+    const url = new URL(text.trim());
+    const local = ['localhost', '127.0.0.1'].includes(url.hostname);
+    return url.protocol === 'https:' || (local && url.protocol === 'http:') ? url.origin : '';
+  } catch { return ''; }
+}
+async function pushDirect(role, blob) {
+  const { data } = await S.db.auth.getSession();
+  const res = await fetch(`${cam.direct}/api/v1/ingest/${role}`, {
+    method: 'POST', body: blob, signal: AbortSignal.timeout(DIRECT_TIMEOUT),
+    headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${data.session?.access_token || ''}` },
+  });
+  if (!res.ok) throw new Error(`backend answered ${res.status}`);
+}
+async function uploadToStorage(role, blob) {
+  const { error } = await S.db.storage.from('live-frames').upload(`${FAC}/${role}.jpg`, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '0' });
+  if (error) throw error;
+}
+
+// Send ONLY the newest frame: straight to the backend when a Fast Direct URL is set and answers, else to Supabase
+// Storage (one file per role, overwritten). Returns how long to rest before the next one.
+async function sendFrame(run) {
+  const { role } = cam;
+  const live = () => cam.streaming && cam.run === run; // false once stopped or restarted while we were waiting
+  const started = performance.now();
+  // The frame is the same centered 16:9 crop the operator sees, so polygons line up with it.
+  drawCropped(canvas, FRAME[role].side);
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', FRAME[role].quality));
+  let direct = false;
+  if (!S.preview) {
+    if (cam.direct && performance.now() >= cam.directRetryAt) {
+      try {
+        await pushDirect(role, blob);
+        direct = true;
+        setDirectState('Pushing straight to the backend.');
+      } catch (e) {
+        cam.directRetryAt = performance.now() + DIRECT_RETRY;
+        setDirectState(`Direct push failed (${e.message || e}). Using Supabase, trying again in 5 s.`);
+      }
     }
-    await heartbeat(true);
-    cam.frames++;
-    $('sFrames').textContent = cam.frames;
-    $('sLast').textContent = `${fmtIST(new Date().toISOString())} · ${Math.round(blob.size / 1024)} KB`;
-    $('sStatus').textContent = S.preview ? 'Streaming (preview: not uploaded)' : 'Streaming';
-  } catch (e) {
-    $('sStatus').textContent = `Upload failed: ${e.message || e}`; // next tick simply tries again
-  } finally {
-    cam.busy = false;
+    if (!direct) { if (!live()) return 0; await uploadToStorage(role, blob); }
+  }
+  if (!live()) return 0;
+  // Only a DELIVERED frame may keep the camera alive: if uploads fail, bays must turn Unknown within 10 s.
+  if (performance.now() - cam.beatAt >= BEAT_EVERY) { cam.beatAt = performance.now(); beat(role, true); }
+  const took = performance.now() - started;
+  cam.frames++;
+  $('sFrames').textContent = cam.frames;
+  $('sLast').textContent = `${fmtIST(new Date().toISOString()).split(', ')[1]} · ${Math.round(blob.size / 1024)} KB · ${Math.round(took)} ms`;
+  $('sStatus').textContent = S.preview ? 'Streaming (preview: not uploaded)' : direct ? 'Streaming (direct)' : 'Streaming';
+  return direct ? Math.max(50, DIRECT_PERIOD - took) : UPLOAD_GAP;
+}
+// One upload at a time: the next one starts only after this one has finished and rested.
+async function streamLoop(run) {
+  while (cam.streaming && cam.run === run) {
+    let rest = UPLOAD_GAP;
+    if (video.videoWidth) {
+      try { rest = await sendFrame(run); } catch (e) {
+        if (cam.streaming && cam.run === run) $('sStatus').textContent = `Upload failed: ${e.message || e}`;
+        rest = ERROR_GAP;
+      }
+    }
+    await sleep(rest);
   }
 }
 function startStreaming() {
-  cam.streaming = true; cam.frames = 0;
+  cam.streaming = true; cam.frames = 0; cam.beatAt = -Infinity; cam.directRetryAt = 0;
   $('streamBtn').textContent = 'Stop streaming'; $('streamBtn').classList.add('is-live');
   $('recBadge').hidden = false;
-  sendFrame();
-  cam.timer = setInterval(sendFrame, 1000);
+  streamLoop(++cam.run);
 }
 function stopStreaming() {
   if (!cam.streaming) return;
   cam.streaming = false;
-  clearInterval(cam.timer);
   $('streamBtn').textContent = 'Start streaming'; $('streamBtn').classList.remove('is-live');
   $('recBadge').hidden = true;
   $('sStatus').textContent = cam.stream ? 'Camera open' : 'Idle';
-  heartbeat(false).catch(() => {});
+  beat(cam.role, false);
+}
+function setDirectState(text) { $('directState').textContent = text; }
+function applyDirectUrl(text) {
+  cam.direct = directBase(text);
+  cam.directRetryAt = 0;
+  setDirectState(cam.direct ? 'Frames go straight to this backend. Supabase takes over if it stops answering.'
+    : text.trim() ? 'Use an https:// address (or http://127.0.0.1:8000 on this computer).' : 'Empty: frames go through Supabase.');
 }
 function setRole(role) {
   if (role === cam.role) return;
@@ -594,6 +674,10 @@ function wire() {
   $('streamBtn').addEventListener('click', () => (cam.streaming ? stopStreaming() : startStreaming()));
   $('deviceSelect').addEventListener('change', (e) => { cam.deviceId = e.target.value; if (cam.stream) openCam(); });
   $('modeSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setRole(b.dataset.role); });
+  $('directUrl').value = localStorage.getItem(DIRECT_KEY) || '';
+  applyDirectUrl($('directUrl').value);
+  $('directBox').open = Boolean($('directUrl').value);
+  $('directUrl').addEventListener('change', (e) => { localStorage.setItem(DIRECT_KEY, e.target.value.trim()); applyDirectUrl(e.target.value); });
   $('autoGrid').addEventListener('click', () => { S.poly = autoGrid(); renderPoly(); $('polyMsg').textContent = 'Grid placed. Drag corners, then Save.'; });
   $('resetPoly').addEventListener('click', () => { loadSavedPoly(); renderPoly(); $('polyMsg').textContent = 'Reloaded the saved polygons.'; });
   $('savePoly').addEventListener('click', savePoly);

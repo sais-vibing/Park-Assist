@@ -133,6 +133,10 @@ def jpeg(img):
     return cv2.imencode(".jpg", img)[1].tobytes()
 
 
+def no_frame():
+    """A phone that uploads to Storage: the worker has no picture of its own."""
+
+
 def make_request():
     return json.dumps({"requested_at": "2026-12-07T10:00:00Z"}).encode()
 
@@ -141,24 +145,24 @@ def test_trigger_detects_saves_and_clears_once():
     store = FakeStore(make_request(), jpeg(draw_lot()))
     detector = vision.SlotDetector({})
     state = {}
-    result = vision.handle_detect_request(store, detector, None, state)
+    result = vision.handle_detect_request(store, detector, no_frame, state)
     assert result["ok"] is True
     assert sorted(store.saved) == sorted(ALL_IDS)
     assert detector.polygons == store.saved  # the worker uses the new bays straight away
     assert store.cleared == 1
-    assert vision.handle_detect_request(store, detector, None, state) is None  # nothing pending now
+    assert vision.handle_detect_request(store, detector, no_frame, state) is None  # nothing pending now
 
 
 def test_trigger_failure_writes_nothing_but_clears():
     store = FakeStore(make_request(), jpeg(np.full((720, 1280, 3), 90, np.uint8)))
-    result = vision.handle_detect_request(store, vision.SlotDetector({}), None, {})
+    result = vision.handle_detect_request(store, vision.SlotDetector({}), no_frame, {})
     assert result["ok"] is False and result["reason"] == FALLBACK["reason"]
     assert store.saved is None and store.cleared == 1
 
 
 def test_trigger_with_bad_json_is_dropped():
     store = FakeStore(b"not json", jpeg(draw_lot()))
-    assert vision.handle_detect_request(store, vision.SlotDetector({}), None, {})["ok"] is False
+    assert vision.handle_detect_request(store, vision.SlotDetector({}), no_frame, {})["ok"] is False
     assert store.saved is None and store.cleared == 1
 
 
@@ -169,15 +173,15 @@ def test_same_trigger_is_not_processed_twice_if_delete_fails():
 
     store = StuckStore(make_request(), jpeg(draw_lot()))
     state = {}
-    assert vision.handle_detect_request(store, vision.SlotDetector({}), None, state)["ok"] is True
+    assert vision.handle_detect_request(store, vision.SlotDetector({}), no_frame, state)["ok"] is True
     store.saved = None
-    assert vision.handle_detect_request(store, vision.SlotDetector({}), None, state) is None
+    assert vision.handle_detect_request(store, vision.SlotDetector({}), no_frame, state) is None
     assert store.saved is None
 
 
 def test_local_camera_uses_its_own_frame():
     store = FakeStore(make_request(), frame=None)  # slots.jpg must not be needed
-    result = vision.handle_detect_request(store, vision.SlotDetector({}), draw_lot(), {})
+    result = vision.handle_detect_request(store, vision.SlotDetector({}), draw_lot, {})
     assert result["ok"] is True and result["frame"] == "local camera"
 
 
@@ -187,7 +191,7 @@ def test_endpoint_dry_run_with_uploaded_image():
 
     import main
 
-    client = TestClient(main.app)
+    client = TestClient(main.app, base_url="http://127.0.0.1")
     res = client.post("/api/v1/auto-detect-slots", files={"file": ("lot.jpg", jpeg(draw_lot()), "image/jpeg")})
     assert res.status_code == 200
     body = res.json()
@@ -199,5 +203,6 @@ def test_endpoint_rejects_non_images():
 
     import main
 
-    res = TestClient(main.app).post("/api/v1/auto-detect-slots", files={"file": ("x.txt", b"hello", "text/plain")})
+    client = TestClient(main.app, base_url="http://127.0.0.1")
+    res = client.post("/api/v1/auto-detect-slots", files={"file": ("x.txt", b"hello", "text/plain")})
     assert res.status_code == 400

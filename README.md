@@ -18,7 +18,7 @@ now; operators see plates, parking sessions and a review queue for anything the 
 
 ```
  Operator phone / webcam (admin-web Camera tab)                Driver phone (customer-web)
-   │ newest JPEG ~1/s per role ──► Storage: live-frames          │ reads facilities · slots · camera_heartbeats
+   │ newest JPEG ~2/s per role ──► Storage: live-frames          │ reads facilities · slots · camera_heartbeats
    │ heartbeat ─────────────────► camera_heartbeats              │ (Realtime + 1 s staleness timer)
    ▼                                                              ▼
  ┌──────────────────────────────┐   frames    ┌──────────────────────────────────┐
@@ -30,10 +30,10 @@ now; operators see plates, parking sessions and a review queue for anything the 
 ```
 
 1. **Capture.** The admin Camera tab crops the video to a centred 16:9 frame (what you see is what is uploaded),
-   overwrites `live-frames/epcet/<role>.jpg` about once a second and upserts that role's `camera_heartbeats` row.
+   overwrites `live-frames/epcet/<role>.jpg` about twice a second and refreshes that role's `camera_heartbeats` row every 3 s.
    Nothing queues: only the latest frame exists.
 2. **Slots worker.** Runs COCO `yolo26n.pt` (angled cameras) and `yolo26n-obb.pt` (straight-down cameras) on each new
-   slot frame, measures how much of each car's footprint falls inside each bay polygon, debounces (3 occupied / 5 empty
+   slot frame, measures how much of each car's footprint falls inside each bay polygon, debounces (2 occupied / 3 empty
    frames in a row) and writes only changed `slots.status` values.
 3. **Gate workers (entrance, exit).** Vehicle crop → low-light enhancement → PaddleOCR (English PP-OCRv5) → Indian plate
    check → a plate counts only after 3 agreeing reads (15 s cooldown). A clean read opens or closes a
@@ -81,7 +81,7 @@ Park-Assist/
 │   ├── rules.py           Pure business rules (time, plates, debounce, voting, entry/exit decisions)
 │   ├── db.py              Supabase reads/writes and the session state machine
 │   ├── vision.py          Frame sources, YOLO + OBB occupancy, bay auto-detect, plate reader, worker loops
-│   ├── tests/             pytest suite (60 tests)
+│   ├── tests/             pytest suite (97 tests)
 │   └── requirements.txt · requirements-dev.txt · ruff.toml · .env.example
 ├── supabase/schema.sql    Tables, triggers, RLS, Realtime, private buckets, EPCET seed (idempotent)
 └── docs/brand_kit/        Logos, palette (brand.json), brand board and mockups
@@ -137,6 +137,27 @@ YOLO weights go in `models\` (git-ignored). Then:
 
 Open `http://127.0.0.1:8000/health` for workers, models and the Supabase check. More detail: `backend/README.md`.
 
+### Fast Direct mode for live demos (optional)
+
+Frames normally travel phone → Supabase Storage → backend. To skip that hop, open a tunnel to the running backend and
+paste the `https://….trycloudflare.com` address it prints into **Camera → Fast Direct URL** on the phone:
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:8000
+```
+
+(Install once with `winget install Cloudflare.cloudflared`.) Only frame pushes from a signed-in operator get through the
+tunnel; every other endpoint answers 404 there. If the tunnel stops, the phone goes back to Supabase by itself.
+
+| From the camera seeing it to the portals showing it | Before | Supabase path | Fast Direct |
+|---|---|---|---|
+| Cars park → occupied | 9.7 s | 3.4 s | 1.7 s |
+| Cars leave → free | 13.5 s | 3.9 s | 1.6 s |
+| New plate at the gate → session | 11.3 s | 6.1 s | 2.3 s |
+
+Medians of the real worker code with network delays measured on one laptop and project (2026-12-25); the direct push
+itself is assumed to take 0.12 s. Reproduce with `backend\scripts\benchmark_latency.py`. A weak phone uplink adds to them.
+
 ## 8. Tests and lint
 
 ```powershell
@@ -147,9 +168,9 @@ Open `http://127.0.0.1:8000/health` for workers, models and the Supabase check. 
 .venv\Scripts\ruff check backend
 ```
 
-60 tests cover the business rules, the session state machine (with a fake Supabase), occupancy, bay auto-detect and the
-API. Five real-image tests need `data\test_slots\*.png` and the `models\*.pt` weights (both git-ignored) and skip
-themselves when those are missing. `requirements-dev.txt` adds `pytest`, `httpx` and `ruff` to the runtime packages.
+97 tests cover the business rules, the session state machine (with a fake Supabase), occupancy, bay auto-detect, the
+live frame path and the API. Seven real-image tests need the photos in `data\test_slots\` and the `models\*.pt` weights (both git-ignored) and skip
+themselves when those are missing. `requirements-dev.txt` adds `pytest` and `ruff` to the runtime packages.
 
 ## 9. Preview the sites without Supabase
 

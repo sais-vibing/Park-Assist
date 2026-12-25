@@ -19,7 +19,7 @@ Smart parking for the EPCET campus (Bengaluru): 10 bays, A1–A5 and B1–B5. Cu
 ## Backend stack (for reference)
 FastAPI · OpenCV (`opencv-python-headless` only, never `opencv-python`) · Ultralytics YOLO `yolo26n.pt` (COCO cars)
 + `yolo26n-obb.pt` (overhead oriented boxes) · PaddleOCR English recogniser `en_PP-OCRv5_mobile_rec` · pytest suite
-in `backend/tests/` (60 tests) · ruff (`backend/ruff.toml`). Runtime packages in `requirements.txt`, test/lint extras in
+in `backend/tests/` (97 tests) · ruff (`backend/ruff.toml`). Runtime packages in `requirements.txt`, test/lint extras in
 `requirements-dev.txt`. Service-role key lives only in the backend `.env`.
 
 ## Invariants (never break)
@@ -34,7 +34,7 @@ in `backend/tests/` (60 tests) · ruff (`backend/ruff.toml`). Runtime packages i
 7. **Plates (Indian rules):** keep `plate_raw` untouched; `plate_normalized` = uppercase without spaces/hyphens;
    **never silently swap O/0 or I/1**. Uncertain reads go to `review_items`; the system never guesses.
 8. **Sessions:** one active session per plate; `event_uuid` unique; `exit_at >= entry_at`; exact integer `duration_seconds`.
-9. **Latest frame only:** one JPEG per camera role, overwritten about once a second. Nothing queues.
+9. **Latest frame only:** one JPEG per camera role, overwritten about twice a second. Nothing queues.
 10. **Local preview mode** (sample data, nothing saved) only on `localhost` when no Supabase config exists.
 11. **References:** `docs/references/` is git-ignored; take only layout/motion ideas from reference sites, never fonts,
     images, video or copy.
@@ -51,8 +51,11 @@ Restyle around these; keep every DOM id and `data-*` attribute the scripts read 
   - Route guard (no session → `login.html`), `onAuthStateChange`, sign-out.
   - Realtime on `slots`, `camera_heartbeats`, `parking_sessions`, `review_items`.
   - Manual bay override (`slots.status` = `available` | `occupied` | `unknown` only).
-  - 3-mode camera streamer: roles `entrance`, `slots`, `exit` → uploads `live-frames/epcet/{role}.jpg` (~1 fps,
-    centered 16:9 crop, long side ≤ 1280 px, JPEG 0.8) and upserts `camera_heartbeats`.
+  - 3-mode camera streamer: roles `entrance`, `slots`, `exit` → uploads `live-frames/epcet/{role}.jpg` (one at
+    a time, 250 ms rest, centered 16:9 crop; slots 640 px @ 0.65, gates 1024 px @ 0.75). `camera_heartbeats` every 3 s in
+    parallel, but ONLY after a delivered frame, or a dead upload would look alive (invariant 4).
+  - **Fast Direct URL** (optional, `localStorage` `pa-direct-url`): POSTs the JPEG to `{url}/api/v1/ingest/{role}` with the
+    operator's sign-in token; any failure falls back to Storage for 5 s. Through a tunnel only that endpoint answers.
   - **Auto-Detect Slots:** uploads the frame, then `live-frames/epcet/detect_slots_request.json` **with JPEG MIME**
     (bucket only accepts `image/jpeg`); backend writes `slots.polygon`; 8 s timeout with fallback message.
   - **Polygon Editor:** `Auto-Place 2×5 Grid`, draggable corners (pointer capture, `touch-action: none`), Reload, Save.
@@ -71,7 +74,7 @@ shared rule in both, never copy one file over the other. `style.css`, `sound.js`
 ## Tooling rules
 - **Never call Context7** (it hangs). Use Context7-free knowledge or read local code.
 - Git: run from the repository root (or `git -C <repo root>`). Stage explicit paths only.
-- Backend checks: `.venv\Scripts\python -m pytest backend\tests -q` (60 pass) and `.venv\Scripts\ruff check backend`.
+- Backend checks: `.venv\Scripts\python -m pytest backend\tests -q` (97 pass) and `.venv\Scripts\ruff check backend`.
 - Before committing: `git diff --cached --name-only` shows no `.env`, `data/`, `models/`, `docs/references/`;
   grep the staged diff for `service_role`, `sb_secret`, `eyJ` (must find nothing).
 - End commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.

@@ -3,14 +3,22 @@
     GET  /health                       workers, loaded models, Supabase reachability
     POST /api/v1/test-frame/{role}     run one image file through the slots / entrance / exit pipeline
     POST /api/v1/auto-detect-slots     find the 10 bay polygons from painted lines (OpenCV)
+    POST /api/v1/ingest/{role}         one JPEG pushed straight from the operator's phone (Fast Direct URL)
 
 Started by run.py together with the camera workers. Listens on 127.0.0.1 only: this API is
-for the operator's own machine and is never exposed to customers.
+for the operator's own machine and is never exposed to customers. If the operator opens a tunnel
+for the Fast Direct URL, ONLY the ingest endpoint answers through it, and only to a signed-in operator.
 """
 
 from __future__ import annotations
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+import os
+
+import httpx
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 import rules
 import vision
@@ -18,6 +26,30 @@ from db import ParkingStore
 
 app = FastAPI(title="Park Assist backend", version="3.0")
 _store: ParkingStore | None = None
+
+INGEST = "/api/v1/ingest/"
+MAX_FRAME_BYTES = 2 * 1024 * 1024  # same limit as the live-frames bucket
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+# Pages allowed to push frames: any Vercel deployment and localhost, or exactly ADMIN_ORIGIN when it is set (custom
+# domain). This is not the lock: every request must also carry an operator's sign-in token.
+ADMIN_ORIGINS = r"https://[a-z0-9-]+\.vercel\.app|http://(localhost|127\.0\.0\.1)(:\d+)?"
+
+
+@app.middleware("http")
+async def only_ingest_through_a_tunnel(request: Request, call_next):
+    """The other endpoints have no sign-in because only this machine can reach them. A tunnel must not change that."""
+    host = request.headers.get("host", "").rsplit(":", 1)[0] if "]" not in request.headers.get("host", "") else "[::1]"
+    forwarded = any(name in request.headers for name in ("cf-connecting-ip", "x-forwarded-for", "forwarded"))
+    if (forwarded or host not in LOCAL_HOSTS) and not request.url.path.startswith(INGEST):
+        return JSONResponse({"detail": "not found"}, status_code=404)
+    return await call_next(request)
+
+
+def allow_admin_site() -> None:
+    """CORS for the admin site. Called by run.py after backend/.env is loaded."""
+    own = [origin.strip().rstrip("/") for origin in (os.environ.get("ADMIN_ORIGIN") or "").split(",") if origin.strip()]
+    app.add_middleware(CORSMiddleware, allow_origins=own, allow_origin_regex=None if own else ADMIN_ORIGINS,
+                       allow_methods=["POST"], allow_headers=["Authorization", "Content-Type"], max_age=3600)
 
 
 def set_store(store: ParkingStore) -> None:
@@ -48,6 +80,45 @@ def health() -> dict:
         "workers": workers,
         "time_utc": rules.to_utc_iso(rules.utc_now()),
     }
+
+
+def _require_operator(authorization: str) -> None:
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(401, "operator sign-in token missing")
+    try:
+        allowed = get_store().is_operator(token.strip())
+    except (httpx.HTTPError, RuntimeError) as err:
+        raise HTTPException(503, "cannot check the sign-in right now") from err
+    if not allowed:
+        raise HTTPException(403, "not a signed-in operator")
+
+
+async def _small_body(request: Request) -> bytes:
+    """The body, refused as soon as it grows past the limit (it is never read in full first)."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_FRAME_BYTES:
+            raise HTTPException(413, "frame is larger than 2 MB")
+    return bytes(body)
+
+
+@app.post(INGEST + "{role}", status_code=202)
+async def ingest(role: str, request: Request) -> dict:
+    """The newest camera frame (raw JPEG body), handed to that role's worker without touching Supabase Storage.
+
+    From there on it is the same pipeline as a Storage frame: detection, debounce or vote, database.
+    """
+    if role not in vision.ROLES:
+        raise HTTPException(404, "role must be slots, entrance or exit")
+    await run_in_threadpool(_require_operator, request.headers.get("authorization", ""))
+    if vision.source_spec(role) != "mobile":
+        raise HTTPException(409, f"{role} uses a local camera on this backend, not the phone")
+    jpeg = await _small_body(request)
+    if not jpeg.startswith(b"\xff\xd8\xff"):
+        raise HTTPException(415, "body must be one JPEG image")
+    return {"accepted": True, "frame": vision.DIRECT.put(role, jpeg)}
 
 
 @app.post("/api/v1/auto-detect-slots")
@@ -99,7 +170,7 @@ async def test_frame(role: str, file: UploadFile = File(...), commit: bool = Fal
                     for v in detector.last_vehicles]
         return {"role": role, "vehicles": vehicles, "occupied": occupied,
                 "cpu_ms": {k: round(v, 1) for k, v in detector.last_timings.items()},
-                "note": "single frame: the live worker needs 3 occupied / 5 empty frames in a row"}
+                "note": "single frame: the live worker needs 2 occupied / 3 empty frames in a row"}
 
     found = vision.PlateReader().read(frame)
     if found is None:

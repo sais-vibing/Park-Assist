@@ -7,12 +7,16 @@ backend/.env, which never leaves this machine.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import threading
+import time
 from collections import OrderedDict
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+import httpx
 from dotenv import load_dotenv
 
 import rules
@@ -21,6 +25,8 @@ ENV_FILE = Path(__file__).resolve().parent / ".env"
 PLATE_CROPS = "plate-crops"
 LIVE_FRAMES = "live-frames"
 DETECT_REQUEST = "detect_slots_request.json"
+NETWORK_TIMEOUT = 6.0  # seconds; the library default (20 s and more) let one lost packet freeze a camera
+OPERATOR_CHECK_TTL = 300.0  # seconds one "is this a signed-in operator?" answer is reused
 UNIQUE_VIOLATION = "23505"  # Postgres error code: a unique index refused the row
 
 
@@ -40,16 +46,25 @@ def load_settings() -> dict[str, str]:
 
 def connect():
     """A Supabase client using the backend secret key (bypasses RLS, so never ship it to a browser)."""
-    from supabase import create_client
+    from supabase import ClientOptions, create_client
 
     settings = load_settings()
     if not settings["url"] or not settings["key"]:
         raise RuntimeError(f"SUPABASE_URL and SUPABASE_SECRET_KEY must be set in {ENV_FILE}")
-    return create_client(settings["url"], settings["key"])
+    return create_client(settings["url"], settings["key"], ClientOptions(postgrest_client_timeout=NETWORK_TIMEOUT))
 
 
 def _is_unique_violation(err: Exception) -> bool:
     return getattr(err, "code", None) == UNIQUE_VIOLATION or UNIQUE_VIOLATION in str(err)
+
+
+def _age_seconds(headers) -> float:
+    """How old a stored file is, by the SERVER's clock only (0 when it does not say)."""
+    try:
+        written, now = (parsedate_to_datetime(headers[name]) for name in ("last-modified", "date"))
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    return max(0.0, (now - written).total_seconds())
 
 
 class ParkingStore:
@@ -62,6 +77,10 @@ class ParkingStore:
         # database the first attempt already changed (e.g. a retried exit is NOT "unmatched").
         self._done: OrderedDict[str, dict] = OrderedDict()
         self._lock = threading.Lock()
+        self._http: httpx.Client | None = None
+        self._http_lock = threading.Lock()
+        self._slot_place: dict[str, dict] = {}  # slot id -> its fixed columns, needed by the batched upsert
+        self._operators: OrderedDict[str, tuple[bool, float]] = OrderedDict()  # token hash -> (allowed, until)
 
     # ---------------------------------------------------------- health ----
     def ping(self) -> bool:
@@ -181,7 +200,10 @@ class ParkingStore:
     # ------------------------------------------------- slots & cameras ----
     def slot_polygons(self) -> dict[str, list]:
         """{slot_id: [[x, y] x4]} in normalized (0..1) frame coordinates."""
-        res = self.client.table("slots").select("id, polygon").eq("facility_id", self.facility_id).execute()
+        res = (self.client.table("slots").select("id, facility_id, row_label, position, polygon")
+               .eq("facility_id", self.facility_id).execute())
+        self._slot_place = {r["id"]: {k: r[k] for k in ("id", "facility_id", "row_label", "position")}
+                            for r in res.data}
         return {r["id"]: r["polygon"] for r in res.data
                 if isinstance(r.get("polygon"), list) and len(r["polygon"]) >= 3}
 
@@ -191,10 +213,16 @@ class ParkingStore:
             self.client.table("slots").update({"polygon": polygon}).eq("id", slot_id).eq(
                 "facility_id", self.facility_id).execute()
 
-    def set_slot_status(self, slot_id: str, status: str) -> None:
-        # updated_at is stamped by the database trigger (server clock), never by this machine.
-        self.client.table("slots").update({"status": status}).eq("id", slot_id).eq(
-            "facility_id", self.facility_id).execute()
+    def set_slot_statuses(self, statuses: dict[str, str]) -> None:
+        """Write every changed bay in ONE request (one round trip, whether 1 or 10 bays changed).
+
+        The fixed columns are sent along because an upsert is an INSERT first and they are NOT NULL.
+        Polygons are not sent, so they are never touched. updated_at is stamped by the database trigger.
+        """
+        rows = [{**self._slot_place[slot_id], "status": status}
+                for slot_id, status in statuses.items() if slot_id in self._slot_place]
+        if rows:
+            self.client.table("slots").upsert(rows, on_conflict="id").execute()
 
     def heartbeat(self, role: str, source_type: str, active: bool = True) -> None:
         """Mark a LOCAL camera alive (or off). last_seen_at is stamped by the database trigger.
@@ -211,8 +239,58 @@ class ParkingStore:
         res = self.client.table("camera_heartbeats").select("*").eq("role", role).limit(1).execute()
         return res.data[0] if res.data else None
 
+    # ---------------------------------------------- newest phone frame ----
+    def _web(self) -> httpx.Client:
+        """One long-lived HTTP/2 connection for frames and sign-in checks: a new TLS handshake costs about 1 s."""
+        with self._http_lock:
+            if self._http is None:
+                settings = load_settings()
+                self._http = httpx.Client(
+                    base_url=settings["url"], http2=True, timeout=NETWORK_TIMEOUT,
+                    limits=httpx.Limits(keepalive_expiry=120), headers={"apikey": settings["key"]})
+            return self._http
+
+    def fetch_live_frame(self, role: str, etag: str | None = None) -> tuple[bytes | None, str | None, float]:
+        """The phone's newest JPEG, its ETag and its age in seconds; (None, etag, 0) when it has not changed.
+
+        Why the authenticated endpoint plus a unique query string: a CDN edge may keep serving an overwritten
+        object for up to a minute, whatever cacheControl says. A URL never asked before cannot be in its cache.
+        """
+        web = self._web()
+        headers = {"Authorization": f"Bearer {web.headers['apikey']}", "Cache-Control": "no-cache"}
+        if etag:
+            headers["If-None-Match"] = etag
+        path = f"/storage/v1/object/authenticated/{LIVE_FRAMES}/{self.facility_id}/{role}.jpg"
+        response = web.get(path, params={"t": time.time_ns()}, headers=headers)
+        if response.status_code == httpx.codes.NOT_MODIFIED:
+            return None, etag, 0.0
+        response.raise_for_status()
+        return response.content, response.headers.get("etag"), _age_seconds(response.headers)
+
     def download_live_frame(self, role: str) -> bytes:
-        return self.client.storage.from_(LIVE_FRAMES).download(f"{self.facility_id}/{role}.jpg")
+        return self.fetch_live_frame(role)[0]
+
+    # ------------------------------------------------- operator sign-in ----
+    def is_operator(self, access_token: str) -> bool:
+        """Does this Supabase access token belong to a signed-in operator? Asked once, then cached for minutes.
+
+        Raises httpx.HTTPError when Supabase cannot be reached: "do not know" must never count as "yes".
+        """
+        if access_token.count(".") != 2 or len(access_token) > 4096:  # not a JWT: no need to ask
+            return False
+        key, now = hashlib.sha256(access_token.encode()).hexdigest(), time.monotonic()
+        allowed, until = self._operators.get(key, (False, 0.0))
+        if now < until:
+            return allowed
+        response = self._web().get("/auth/v1/user", headers={"Authorization": f"Bearer {access_token}"})
+        if response.status_code >= 500:
+            response.raise_for_status()
+        user = response.json() if response.status_code == 200 else {}
+        allowed = user.get("role") == "authenticated" and not user.get("is_anonymous")
+        self._operators[key] = (allowed, now + OPERATOR_CHECK_TTL)
+        while len(self._operators) > 100:
+            self._operators.popitem(last=False)
+        return allowed
 
     # ------------------------------------------- auto-detect trigger file ----
     # The admin page asks for slot auto-detection by uploading live-frames/<facility>/detect_slots_request.json

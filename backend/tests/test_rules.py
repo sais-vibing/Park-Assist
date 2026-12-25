@@ -87,32 +87,39 @@ def test_event_uuid_is_deterministic_per_event():
 
 
 # ---------------------------------------------------------- slot debounce ----
-def test_debounce_needs_3_occupied_frames():
+def flip(debouncer, slot, sightings, start=0.0, every=0.35):
+    """Feed one bay a list of sightings, one frame every `every` seconds; return the state after each."""
+    return [debouncer.update({slot: seen}, start + i * every)[slot] for i, seen in enumerate(sightings)]
+
+
+def test_debounce_needs_2_occupied_frames():
+    assert flip(rules.SlotDebouncer(), "A1", [True, True], every=0.45) == ["unknown", "occupied"]
+
+
+def test_debounce_needs_3_empty_frames_to_free_a_bay():
     d = rules.SlotDebouncer()
-    assert d.update({"A1": True}) == {"A1": "unknown"}
-    assert d.update({"A1": True}) == {"A1": "unknown"}
-    assert d.update({"A1": True}) == {"A1": "occupied"}
+    flip(d, "A1", [True, True, True])
+    assert flip(d, "A1", [False, False, False], start=2.0) == ["occupied", "occupied", "available"]
 
 
-def test_debounce_needs_5_empty_frames_to_free_a_bay():
+def test_debounce_single_wrong_frame_never_flips_a_bay():
     d = rules.SlotDebouncer()
-    for _ in range(3):
-        d.update({"A1": True})
-    for _ in range(4):
-        assert d.update({"A1": False}) == {"A1": "occupied"}
-    assert d.update({"A1": False}) == {"A1": "available"}
+    flip(d, "B2", [False] * 4)
+    assert flip(d, "B2", [True, False, True, False, False], start=5.0) == ["available"] * 5
+    assert flip(d, "B2", [True, True, True], start=10.0)[-1] == "occupied"
+    assert flip(d, "B2", [False, False, True, False, False, True], start=20.0) == ["occupied"] * 6
 
 
-def test_debounce_flicker_resets_the_count():
+def test_debounce_two_frames_of_the_same_instant_are_not_enough():
     d = rules.SlotDebouncer()
-    for _ in range(5):
-        d.update({"B2": False})
-    assert d.update({"B2": True}) == {"B2": "available"}
-    assert d.update({"B2": True}) == {"B2": "available"}
-    assert d.update({"B2": False}) == {"B2": "available"}  # a person walked through: run broken
-    assert d.update({"B2": True}) == {"B2": "available"}
-    assert d.update({"B2": True}) == {"B2": "available"}
-    assert d.update({"B2": True}) == {"B2": "occupied"}
+    assert flip(d, "A1", [True, True, True], every=0.1) == ["unknown"] * 3  # 0.2 s of evidence
+    assert d.update({"A1": True}, 0.45) == {"A1": "occupied"}
+
+
+def test_debounce_thresholds_can_be_changed():
+    d = rules.SlotDebouncer(occupy_frames=3, vacate_frames=5)
+    assert flip(d, "A1", [True] * 3) == ["unknown", "unknown", "occupied"]
+    assert flip(d, "A1", [False] * 5, start=5.0) == ["occupied"] * 4 + ["available"]
 
 
 # ------------------------------------------------------------ plate voting ----
@@ -147,6 +154,23 @@ def test_voter_ignores_misreads_of_a_cooling_plate():
     assert [v.update("KA05MN1284", 0.9, t) for t in (3.0, 4.0, 5.0, 6.0, 7.0, 8.0)] == [None] * 6
     # A clearly different car is still read during that cooldown.
     assert [v.update("MH12AB9876", 0.9, t) for t in (9.0, 10.0, 11.0)][-1] is not None
+
+
+def test_voter_never_makes_a_new_car_wait_for_the_last_one():
+    v = rules.PlateVoter()
+    assert [v.update("KA05MN1234", 0.9, t) for t in (0.0, 0.4, 0.8)][-1] is not None
+    assert [v.update("MH12AB9876", 0.9, t) for t in (1.0, 1.4, 1.8)][-1] is not None  # 1 s later, no cooldown
+    assert v.update("KA05MN1234", 0.9, 2.2) is None  # the first car is still silenced
+
+
+def test_voter_knows_when_a_vote_is_in_progress():
+    v = rules.PlateVoter()
+    assert not v.pending(0.0)
+    v.update("KA05MN1234", 0.9, 0.0)
+    assert v.pending(1.0) and not v.pending(9.0)  # reads older than the window no longer count
+    for t in (10.0, 10.5, 11.0):
+        v.update("KA05MN1234", 0.9, t)
+    assert not v.pending(11.1)  # decided
 
 
 def test_voter_routes_endless_disagreement_to_review():

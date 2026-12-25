@@ -39,6 +39,7 @@ def start() -> None:
     db.load_settings()  # loads backend/.env into the environment (camera sources, keys)
     store = db.ParkingStore()
     main.set_store(store)
+    main.allow_admin_site()
     stop = threading.Event()
     workers = [
         threading.Thread(target=_guarded, args=("slots", vision.run_slots, store, stop), name="slots"),

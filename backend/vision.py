@@ -17,8 +17,9 @@ import itertools
 import os
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 import rules
 
@@ -27,6 +28,8 @@ MODELS = ROOT / "models"  # git-ignored; YOLO weights live here, never in backen
 VEHICLE_CLASSES = [2, 3, 5, 7]  # COCO: car, motorcycle, bus, truck
 HEARTBEAT_EVERY = 2.0  # seconds; customers treat a camera as stale after 10 s
 NO_FRAME_RESET = 5.0  # no fresh frame for this long -> forget the debounce evidence
+ROLES = ("slots", "entrance", "exit")
+PHONE_IDLE = 0.05  # seconds a worker rests when there is no new phone frame (a push wakes it earlier)
 
 # What /health reports. Each worker thread updates its own entry.
 STATUS: dict[str, dict] = {}
@@ -41,6 +44,15 @@ def log(role: str, message: str) -> None:
 def source_spec(role: str) -> str:
     """'mobile' or a camera index, from backend/.env: SLOTS_SOURCE, ENTRANCE_SOURCE, EXIT_SOURCE."""
     return (os.environ.get(f"{role.upper()}_SOURCE") or "mobile").strip().lower()
+
+
+def _env_int(name: str, default: int) -> int:
+    """A whole number >= 1 from backend/.env, or the default when it is missing or not a number."""
+    try:
+        return max(1, int(os.environ.get(name) or default))
+    except ValueError:
+        log("config", f"{name} is not a whole number, using {default}")
+        return default
 
 
 def decode_jpeg(data: bytes):
@@ -115,24 +127,69 @@ class _LocalCamera:
         self.cap.release()
 
 
+class PushedFrame(NamedTuple):
+    number: int
+    jpeg: bytes
+    at: float  # time.monotonic()
+
+
+class DirectFrames:
+    """Frames the phone posts straight to this backend (POST /api/v1/ingest/<role>), skipping Supabase Storage.
+
+    Only the newest frame per role is kept: nothing queues. `wake` lets a waiting worker start at once.
+    """
+
+    ACTIVE = 2.0  # seconds without a push before a worker goes back to looking in Storage
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._newest: dict[str, PushedFrame] = {}
+        self.wake = {role: threading.Event() for role in ROLES}
+
+    def put(self, role: str, jpeg: bytes) -> int:
+        with self._lock:
+            number = self._newest[role].number + 1 if role in self._newest else 1
+            self._newest[role] = PushedFrame(number, jpeg, time.monotonic())
+        self.wake[role].set()
+        return number
+
+    def newest(self, role: str) -> PushedFrame | None:
+        """The newest pushed frame while the phone is really pushing, else None."""
+        with self._lock:
+            frame = self._newest.get(role)
+        return frame if frame and time.monotonic() - frame.at <= self.ACTIVE else None
+
+
+DIRECT = DirectFrames()
+
+
 class FrameSource:
     """`read()` returns the newest NEW frame (BGR numpy array) or None. Never a backlog, never a repeat.
 
-    'mobile': the phone uploads live-frames/<facility>/<role>.jpg about once a second, then writes
-              its camera_heartbeats row. We poll that small row and download the JPEG only when
-              last_seen_at has moved on (a new upload) and is fresh (<= 10 s).
+    'mobile': a frame pushed straight to this backend if there is one (see DirectFrames); otherwise the JPEG
+              the phone overwrites in live-frames/<facility>/<role>.jpg. While the phone's heartbeat is fresh
+              (<= 10 s) we ask Storage "anything newer than this ETag?" every LOOK_EVERY seconds: one small
+              round trip that already carries the new picture when there is one. Downloading a picture that was
+              just overwritten takes about 1 s, so the next look starts before the last one is back.
     '0', '1': a local webcam (0 = laptop camera, 1 = USB webcam).
     """
 
-    HEARTBEAT_POLL = 0.3  # seconds between heartbeat lookups in mobile mode
-
+    HEARTBEAT_POLL = 1.0  # seconds between heartbeat lookups while no phone is live
+    LOOK_EVERY = 0.3  # seconds from the start of one Storage look to the next
+    MAX_LOOKS = 3  # ...and never more than this many at once
+    QUIET = 3.0  # a live phone without a new frame for this long: look at its heartbeat again
     def __init__(self, role: str, spec: str, store=None):
         self.role, self.spec, self.store = role, spec, store
         self.is_mobile = spec == "mobile"
         self._last_hash = None
         self._last_seq = 0
-        self._hb, self._hb_checked = None, 0.0
-        self._last_beat_used = None  # last_seen_at of the upload we already downloaded
+        self._pushed = 0  # number of the last pushed frame we used
+        self._live = False
+        self._hb_due = 0.0  # time.monotonic() of the next heartbeat lookup
+        self._etag = None  # of the Storage frame we already have
+        self._looks: list[Future] = []  # Storage requests under way, oldest first
+        self._look_due = 0.0
+        self.via = ""  # 'direct' or 'storage': how the last phone frame came
         self._phone_state = ""  # 'live' / 'waiting' / 'error': logged only when it changes
         self.last_frame_bytes = 0
         if self.is_mobile:
@@ -141,6 +198,7 @@ class FrameSource:
             self.source_type = "phone"
             self.camera = None
             self.path = f"live-frames/{store.facility_id}/{role}.jpg"
+            self._pool = ThreadPoolExecutor(self.MAX_LOOKS, thread_name_prefix=f"look-{role}")
         else:
             index = int(spec)
             self.source_type = "webcam" if index == 0 else "usb"
@@ -163,42 +221,101 @@ class FrameSource:
             log(self.role, detail)
 
     def _read_mobile(self):
-        now = time.time()
-        if now - self._hb_checked < self.HEARTBEAT_POLL:
+        pushed = DIRECT.newest(self.role)
+        if pushed is not None:
+            if pushed.number == self._pushed:
+                return None
+            self._pushed = pushed.number
+            self._phone("direct", "phone live: frames pushed straight to this backend (no Storage hop)")
+            return self._new_picture(pushed.jpeg, "direct")
+        if not self._phone_is_live():
+            self._looks.clear()
             return None
-        self._hb_checked = now
+        look = self._newest_finished_look()
+        if look is None:
+            return None
         try:
-            self._hb = self.store.camera_heartbeat(self.role)
-        except Exception as err:  # noqa: BLE001 - network hiccup: treat as "not live"
-            self._phone("error", f"cannot read camera_heartbeats: {err}")
-            return None
-        if not rules.heartbeat_is_fresh(self._hb):
-            seen = (self._hb or {}).get("last_seen_at") or "never"
-            self._phone("waiting", f"waiting for phone: open the admin dashboard, pick this mode, press "
-                                   f"Start streaming (heartbeat active={bool((self._hb or {}).get('is_active'))}, "
-                                   f"last seen {seen})")
-            return None
-        beat = self._hb.get("last_seen_at")
-        if beat == self._last_beat_used:
-            return None  # no new upload since the frame we already have
-        try:
-            data = self.store.download_live_frame(self.role)
+            data, self._etag, age = look.result()
         except Exception as err:  # noqa: BLE001 - e.g. no frame uploaded yet
             self._phone("error", f"phone heartbeat is live but {self.path} cannot be downloaded: {err}")
             return None
-        self._last_beat_used = beat
+        if data is None:
+            return None  # no new upload since the frame we already have
+        if age > rules.HEARTBEAT_MAX_AGE_SECONDS:
+            # Why: the heartbeat proves that a phone is alive, not that THIS file is new. After a restart or a
+            # spell of direct pushes the file can be minutes old, and old bays must never be shown as live.
+            self._phone("old", f"ignoring {self.path}: it was uploaded {age:.0f} s ago")
+            return None
         self._phone("live", f"phone live: reading {self.path}")
+        self._hb_due = time.monotonic() + self.QUIET  # a new upload is the best proof of life
+        return self._new_picture(data, "storage")
+
+    def _newest_finished_look(self) -> Future | None:
+        """Start the next Storage look when it is due; return the newest answer that has arrived.
+
+        A look that started later saw the same or a newer picture, so once it is back every earlier one is
+        dropped unread: a slow old answer can never replace a newer picture.
+        """
+        now = time.monotonic()
+        if now >= self._look_due and len(self._looks) < self.MAX_LOOKS:
+            self._look_due = now + self.LOOK_EVERY
+            self._looks.append(self._pool.submit(self.store.fetch_live_frame, self.role, self._etag))
+        for i in range(len(self._looks) - 1, -1, -1):
+            if self._looks[i].done():
+                look = self._looks[i]
+                del self._looks[:i + 1]
+                return look
+        return None
+
+    def _phone_is_live(self) -> bool:
+        """The 10 s heartbeat rule, without a round trip for every frame."""
+        now = time.monotonic()
+        if now < self._hb_due:
+            return self._live
+        try:
+            beat = self.store.camera_heartbeat(self.role)
+        except Exception as err:  # noqa: BLE001 - network hiccup: treat as "not live"
+            self._live, self._hb_due = False, now + self.HEARTBEAT_POLL
+            self._phone("error", f"cannot read camera_heartbeats: {err}")
+            return False
+        self._live = rules.heartbeat_is_fresh(beat)
+        self._hb_due = now + (self.QUIET if self._live else self.HEARTBEAT_POLL)
+        if not self._live:
+            beat = beat or {}
+            self._phone("waiting", f"waiting for phone: open the admin dashboard, pick this mode, press "
+                                   f"Start streaming (heartbeat active={bool(beat.get('is_active'))}, "
+                                   f"last seen {beat.get('last_seen_at') or 'never'})")
+        return self._live
+
+    def _new_picture(self, data: bytes, via: str):
         digest = hashlib.md5(data).hexdigest()  # noqa: S324 - change detection, not security
         if digest == self._last_hash:
-            # Why: counting ONE image twice would fake the 3-frame debounce and the 3-read vote.
+            # Why: counting ONE image twice would fake the debounce and the 3-read vote.
             return None
-        self._last_hash = digest
-        self.last_frame_bytes = len(data)
+        self._last_hash, self.via, self.last_frame_bytes = digest, via, len(data)
         return decode_jpeg(data)
+
+    def own_frame(self):
+        """The newest picture this worker already has, for bay auto-detect. None: look in Storage instead."""
+        if self.is_mobile:
+            pushed = DIRECT.newest(self.role)
+            return decode_jpeg(pushed.jpeg) if pushed else None
+        frame = self.camera.latest()[0]
+        return None if frame is None else frame.copy()
+
+    def pause(self, stop: threading.Event, started: float, period: float) -> None:
+        """Wait before the next read(): a webcam keeps to `period`; a phone frame should be picked up at once."""
+        if not self.is_mobile:
+            stop.wait(max(0.0, period - (time.time() - started)))
+        elif not stop.is_set():
+            DIRECT.wake[self.role].wait(PHONE_IDLE)
+            DIRECT.wake[self.role].clear()
 
     def close(self) -> None:
         if self.camera is not None:
             self.camera.release()
+        else:
+            self._pool.shutdown(wait=False, cancel_futures=True)
 
 
 # ================================================================== YOLO ====
@@ -256,15 +373,15 @@ def load_slot_yolo():
         return _slot_yolo
 
 
-def _warm_up(predict) -> None:
-    """Run a model once on a blank picture while loading.
+def _warm_up(predict, picture=None) -> None:
+    """Run a model once on a (blank) picture while loading.
 
     Why: the first real call is several seconds slower; on a phone stream that delay pushed
     the first read out of the 3-read voting window.
     """
     import numpy as np
 
-    predict(np.full((320, 320, 3), 255, np.uint8))
+    predict(np.full((320, 320, 3), 255, np.uint8) if picture is None else picture)
 
 
 def detect_vehicles(frame, conf: float = 0.25) -> list[list[float]]:
@@ -534,14 +651,16 @@ class SlotDetector:
 
     def __init__(self, polygons: dict[str, list]):
         self.polygons = polygons
-        self.debouncer = rules.SlotDebouncer()
+        self.debouncer = rules.SlotDebouncer(_env_int("SLOT_OCCUPY_FRAMES", 2), _env_int("SLOT_VACATE_FRAMES", 3))
+        self._lock = threading.Lock()  # polygons can be replaced by the housekeeping thread
         self.last_vehicles: list[dict] = []
         self.last_timings: dict[str, float] = {}
 
     def set_polygons(self, polygons: dict[str, list]) -> None:
-        if polygons != self.polygons:
-            self.polygons = polygons
-            self.debouncer.reset()  # new layout: old evidence is meaningless
+        with self._lock:
+            if polygons != self.polygons:
+                self.polygons = polygons
+                self.debouncer.reset()  # new layout: old evidence is meaningless
 
     def raw_occupancy(self, frame, vehicles: list[dict] | None = None) -> dict[str, bool]:
         if vehicles is None:
@@ -550,8 +669,11 @@ class SlotDetector:
         height, width = frame.shape[:2]
         return assign_bays(vehicles, self.polygons, width, height)
 
-    def update(self, frame) -> dict[str, str]:
-        return self.debouncer.update(self.raw_occupancy(frame))
+    def update(self, frame, now: float) -> tuple[dict[str, bool], dict[str, str]]:
+        """(what this one frame shows, the steady state) per bay, both judged on one and the same layout."""
+        with self._lock:
+            seen = self.raw_occupancy(frame)
+            return seen, self.debouncer.update(seen, now)
 
 
 # ======================================================= slot auto-detect ====
@@ -761,14 +883,14 @@ def detect_slot_polygons(frame_bgr) -> dict:
 DETECT_POLL = 1.0  # seconds between checks for the admin's detect_slots_request.json
 
 
-def handle_detect_request(store, detector: SlotDetector, local_frame, state: dict) -> dict | None:
+def handle_detect_request(store, detector: SlotDetector, own_frame, state: dict) -> dict | None:
     """Run one pending admin "Auto-Detect Slots" request, if there is one. Returns the result or None.
 
     The request file is deleted BEFORE detecting, so a crash can never re-run it every second, and
     its hash is remembered, so a delete that failed does not re-run it either. Polygons are saved
     only when detection is clean; on failure nothing changes and the admin keeps the manual tools.
-    `local_frame` is the worker's own newest webcam frame (None for the phone): the bays must be
-    found in the SAME camera that later decides occupancy.
+    `own_frame()` gives the worker's own newest webcam or pushed frame (None: use the one in Storage): the
+    bays must be found in the SAME camera that later decides occupancy.
     """
     import json
 
@@ -788,8 +910,9 @@ def handle_detect_request(store, detector: SlotDetector, local_frame, state: dic
         log("slots", f"AUTO-DETECT ignored a malformed {store.facility_id}/detect_slots_request.json")
         return {"ok": False, "reason": "malformed detect_slots_request.json"}
 
-    if local_frame is not None:
-        frame, label = local_frame, "local camera"
+    frame = own_frame()
+    if frame is not None:
+        label = "local camera"
     else:
         label = f"live-frames/{store.facility_id}/slots.jpg"
         try:
@@ -812,6 +935,7 @@ def handle_detect_request(store, detector: SlotDetector, local_frame, state: dic
 # ================================================================= plates ====
 _ocr = None
 _ocr_lock = threading.Lock()
+OCR_SIDE = 736  # longest side of the picture the text DETECTOR sees; characters are still read at full resolution
 
 
 def load_ocr():
@@ -835,6 +959,10 @@ def load_ocr():
                 # a real 'AP04 AK 3850' as 'APO4.AK3850' (letter O, rivet as '.'); this one reads it
                 # correctly at 0.98. We never repair O/0 ourselves, so the model must get it right.
                 text_recognition_model_name="en_PP-OCRv5_mobile_rec",
+                # Why a cap: the default searched for text at full resolution, 0.5-1.9 s per frame. At 736 px it
+                # takes 0.2-0.5 s and finds the same plates (measured on 7 scenes, sharp / blurred / dark).
+                text_det_limit_side_len=OCR_SIDE,
+                text_det_limit_type="max",
                 use_doc_orientation_classify=False,
                 use_doc_unwarping=False,
                 use_textline_orientation=False,  # the 3.x name for use_angle_cls
@@ -843,9 +971,18 @@ def load_ocr():
                 # ("ConvertPirAttribute2RuntimeAttribute not support"). Plain CPU kernels work.
                 enable_mkldnn=False,
             )
-            _warm_up(_ocr.predict)
+            _warm_up(_ocr.predict, _sample_plate())  # with text on it, or the recogniser would stay cold
             MODEL_INFO["ocr"] = "PaddleOCR PP-OCRv5 mobile det + en rec (cpu)"
         return _ocr
+
+
+def _sample_plate():
+    import cv2
+    import numpy as np
+
+    picture = np.full((416, OCR_SIDE, 3), 200, np.uint8)
+    cv2.putText(picture, "KA05MN1234", (90, 230), cv2.FONT_HERSHEY_DUPLEX, 2.6, (0, 0, 0), 5)
+    return picture
 
 
 def _accept_headless_opencv() -> None:
@@ -904,9 +1041,26 @@ class PlateReader:
 
     MIN_CHARS = 6  # shorter text is a sticker or a logo, not a plate
 
-    def read(self, frame):
+    def __init__(self):
+        self.saw_vehicle = False
+
+    def read(self, frame, need_vehicle: bool = False):
+        """`need_vehicle`: stop after the fast vehicle check when no vehicle is in the picture."""
         boxes = detect_vehicles(frame)
+        self.saw_vehicle = bool(boxes)
+        if need_vehicle and not boxes:
+            return None
         region, _ = plate_region(frame, boxes)
+        found = self._read_region(region)
+        if found is None and region.size < 0.6 * frame.size:
+            # Somebody holds a plate up while another car stands behind them. Only a VALID plate counts here:
+            # signs elsewhere in the picture must not start a vote.
+            whole = self._read_region(frame)
+            if whole and rules.is_valid_plate(rules.normalize_plate(whole[0])):
+                return whole
+        return found
+
+    def _read_region(self, region):
         region = enhance_low_light(region)
         ocr = load_ocr()
         with _ocr_lock:
@@ -926,19 +1080,58 @@ class PlateReader:
         return text, score, encode_jpeg(crop_boxes(region, used_boxes))
 
 
+class GateWatch:
+    """Which gate frames are worth the slow plate reading? (Vehicle check ~0.1 s, plate reading 0.2-0.5 s.)
+
+    * The picture did not change since the last frame we read -> skip it, but look again every RECHECK seconds.
+    * No vehicle -> read the whole picture anyway (a plate held up to the camera), at most every NO_VEHICLE seconds.
+    Neither applies while a vote is in progress: the 3 reads must come from 3 pictures, so none may be dropped.
+    """
+
+    RECHECK = 2.0
+    NO_VEHICLE = 0.6
+    CHANGE = 12  # grey levels (of 255) a small patch must change by; camera noise stays below that
+
+    def __init__(self):
+        self._last = None  # small grey copy of the last frame we read
+        self._read_at = self._full_read_at = float("-inf")
+
+    def read(self, reader: PlateReader, frame, voting: bool, now: float) -> tuple[bool, tuple | None]:
+        """(was the frame looked at, what PlateReader found)."""
+        import cv2
+        import numpy as np
+
+        small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (64, 36), interpolation=cv2.INTER_AREA)
+        small = small.astype(np.int16)
+        still = self._last is not None and int(np.abs(small - self._last).max()) < self.CHANGE
+        if still and not voting and now - self._read_at < self.RECHECK:
+            return False, None
+        vehicles_only = not voting and now - self._full_read_at < self.NO_VEHICLE
+        found = reader.read(frame, need_vehicle=vehicles_only)
+        if not reader.saw_vehicle:
+            if vehicles_only:
+                return False, None  # not really read: do not let the next frame count as "unchanged"
+            self._full_read_at = now
+        self._last, self._read_at = small, now
+        return True, found
+
+
 def choose_plate(lines: list[tuple[str, float, list | None]]):
     """Pick the plate text from OCR lines.
 
     Indian plates are often two lines ('KA05 MN' over '1234'), so adjacent pairs are tried too.
     A valid format wins; otherwise the most confident long-enough line is returned so the
     quality gate can send it to review. Confidence of a pair = the weaker line (no optimism).
+    Text with fewer than two digits is a sign ("MALL ENTRANCE"), not a misread plate: every Indian plate has
+    at least four. Without this rule a sign behind the gate keeps a vote open and fills the Review Queue.
     """
     candidates = []
     for text, score, box in lines:
         candidates.append((text, score, [box]))
     for (t1, s1, b1), (t2, s2, b2) in itertools.pairwise(lines):
         candidates.append((f"{t1} {t2}", min(s1, s2), [b1, b2]))
-    candidates = [c for c in candidates if len(rules.normalize_plate(c[0])) >= PlateReader.MIN_CHARS]
+    candidates = [c for c in candidates if len(rules.normalize_plate(c[0])) >= PlateReader.MIN_CHARS
+                  and sum(ch.isdigit() for ch in c[0]) >= 2]
     if not candidates:
         return None
     valid = [c for c in candidates if rules.is_valid_plate(rules.normalize_plate(c[0]))]
@@ -990,7 +1183,31 @@ def _start_failed(role: str, store, source: FrameSource | None, err: Exception) 
     _shutdown_source(store, role, source)
 
 
-def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
+class Heartbeats:
+    """A LOCAL camera's heartbeat, written in the background so that it never delays the next frame."""
+
+    def __init__(self, store, source: FrameSource):
+        self.store, self.source = store, source
+        self._pool = ThreadPoolExecutor(1, thread_name_prefix=f"beat-{source.role}")
+        self._running, self._due = None, 0.0
+
+    def frame_seen(self) -> None:
+        if self.source.is_mobile or time.monotonic() < self._due or (self._running and not self._running.done()):
+            return
+        self._due = time.monotonic() + HEARTBEAT_EVERY
+        self._running = self._pool.submit(self._write)
+
+    def _write(self) -> None:
+        try:
+            self.store.heartbeat(self.source.role, self.source.source_type, True)
+        except Exception as err:  # noqa: BLE001 - the next one is 2 s away
+            _report_error(self.source.role, f"heartbeat not saved: {err}")
+
+    def close(self) -> None:
+        self._pool.shutdown(wait=True)  # or a late "alive" could overwrite the final "off"
+
+
+def run_slots(store, stop: threading.Event, period: float = 0.35) -> None:
     """Slot worker: frame -> YOLO -> polygons -> debounce -> write only changed bays.
 
     Startup failures (camera will not open, model will not load) end the worker. Errors inside
@@ -1009,25 +1226,42 @@ def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
         _start_failed("slots", store, source, err)
         raise
     written: dict[str, str] = {}  # what Supabase holds now, so only changes are written
-    clock = {"polygons": time.time(), "frame": time.time(), "beat": 0.0, "detect": 0.0}
-    detect_state: dict = {}
+    clock = {"frame": time.time()}
+    beats = Heartbeats(store, source)
     _drop_stale_detect_request(store)
     _status("slots", state="running")
     street_model = MODEL_INFO.get("slot_detector") or MODEL_INFO.get("detector")
     log("slots", f"ready: {len(detector.polygons)} bay polygons, {street_model} + {MODEL_INFO.get('overhead')}")
+    chores = threading.Thread(target=_slot_chores, args=(store, source, detector, stop), name="slots-chores")
+    chores.start()
     while not stop.is_set():
         started = time.time()
         try:
-            # Checked before _slots_step, which returns early whenever no new frame has arrived.
-            if started - clock["detect"] >= DETECT_POLL:
-                clock["detect"] = started
-                local = None if source.is_mobile else source.camera.latest()[0]
-                handle_detect_request(store, detector, None if local is None else local.copy(), detect_state)
-            _slots_step(store, source, detector, written, clock, started)
+            _slots_step(store, source, detector, beats, written, clock, started)
         except Exception as err:  # noqa: BLE001 - e.g. network blip: retry on the next frame
             _report_error("slots", err)
-        stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
+        source.pause(stop, started, period)
+    chores.join(timeout=NETWORK_GRACE)
+    beats.close()
     _shutdown_source(store, "slots", source)
+
+
+POLYGON_POLL = 10.0  # seconds between looks for polygons re-saved in the admin editor
+NETWORK_GRACE = 8.0  # seconds a last request may still take when the backend stops
+
+
+def _slot_chores(store, source: FrameSource, detector: SlotDetector, stop: threading.Event) -> None:
+    """Slow, rare lookups on their own thread. In the frame loop they cost every second frame ~0.3 s."""
+    state: dict = {}
+    polygons_due = time.monotonic() + POLYGON_POLL
+    while not stop.wait(DETECT_POLL):
+        try:
+            handle_detect_request(store, detector, source.own_frame, state)
+            if time.monotonic() >= polygons_due:
+                polygons_due = time.monotonic() + POLYGON_POLL
+                detector.set_polygons(store.slot_polygons())
+        except Exception as err:  # noqa: BLE001 - network blip: next round
+            _report_error("slots", err)
 
 
 def _drop_stale_detect_request(store) -> None:
@@ -1043,10 +1277,8 @@ def _drop_stale_detect_request(store) -> None:
         log("slots", f"could not check for an old auto-detect request: {err}")
 
 
-def _slots_step(store, source: FrameSource, detector: SlotDetector, written: dict, clock: dict, now: float) -> None:
-    if now - clock["polygons"] >= 10:  # pick up polygons re-saved in the admin editor
-        clock["polygons"] = now
-        detector.set_polygons(store.slot_polygons())
+def _slots_step(store, source: FrameSource, detector: SlotDetector, beats: Heartbeats, written: dict, clock: dict,
+                now: float) -> None:
     frame = source.read()
     if frame is None:
         if now - clock["frame"] > NO_FRAME_RESET:
@@ -1054,20 +1286,16 @@ def _slots_step(store, source: FrameSource, detector: SlotDetector, written: dic
             written.clear()
         return
     clock["frame"] = now
-    seen = detector.raw_occupancy(frame)
+    beats.frame_seen()
+    seen, committed = detector.update(frame, now)
     vehicles, timings = detector.last_vehicles, detector.last_timings
-    committed = detector.debouncer.update(seen)
     STATUS["slots"]["frames"] += 1
-    _status("slots", last_frame_at=rules.to_utc_iso(rules.utc_now()), bays=committed)
-    if not source.is_mobile and now - clock["beat"] >= HEARTBEAT_EVERY:
-        store.heartbeat("slots", source.source_type, True)
-        clock["beat"] = now
-    changed = []
-    for slot_id, state in committed.items():
-        if state != "unknown" and written.get(slot_id) != state:
-            store.set_slot_status(slot_id, state)
-            written[slot_id] = state  # only after a successful write, so a failed one is retried
-            changed.append(f"{slot_id}->{state}")
+    _status("slots", last_frame_at=rules.to_utc_iso(rules.utc_now()), bays=committed, via=source.via)
+    changes = {k: state for k, state in committed.items() if state != "unknown" and written.get(k) != state}
+    if changes:
+        store.set_slot_statuses(changes)
+        written.update(changes)  # only after a successful write, so a failed one is retried
+    changed = [f"{k}->{state}" for k, state in changes.items()]
     if source.is_mobile or changed:  # a phone sends ~1 frame/s; a webcam logs only changes
         inside = " ".join(sorted(b for b, yes in seen.items() if yes)) or "none"
         log("slots", f"{_frame_label(frame, source)} | {len(vehicles)} vehicles ({describe_vehicles(vehicles)})"
@@ -1075,7 +1303,7 @@ def _slots_step(store, source: FrameSource, detector: SlotDetector, written: dic
     _status("slots", error=None)
 
 
-def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
+def run_gate(role: str, store, stop: threading.Event, period: float = 0.25) -> None:
     """Entrance / exit worker: frame -> plate read -> 3-read vote (15 s cooldown) -> session or review."""
     spec = source_spec(role)
     _status(role, source=spec, state="starting", frames=0, events=0, last_frame_at=None, last_event=None, error=None)
@@ -1088,10 +1316,10 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
     except Exception as err:
         _start_failed(role, store, source, err)
         raise
-    reader, voter = PlateReader(), rules.PlateVoter()
+    reader, watch, voter = PlateReader(), GateWatch(), rules.PlateVoter(agree=_env_int("PLATE_AGREE", 3))
+    beats = Heartbeats(store, source)
     handle = store.process_entry if role == "entrance" else store.process_exit
     crops: dict[str, bytes] = {}  # newest crop per normalized plate, for the review picture
-    last_beat = 0.0
     _status(role, state="running")
     log(role, f"ready: {MODEL_INFO.get('detector')} + {MODEL_INFO.get('ocr')}")
     while not stop.is_set():
@@ -1099,14 +1327,14 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
         try:
             frame = source.read()
             if frame is not None:
-                if not source.is_mobile and started - last_beat >= HEARTBEAT_EVERY:
-                    store.heartbeat(role, source.source_type, True)
-                    last_beat = started
+                beats.frame_seen()
                 STATUS[role]["frames"] += 1
-                _status(role, last_frame_at=rules.to_utc_iso(rules.utc_now()))
-                found = reader.read(frame)
+                _status(role, last_frame_at=rules.to_utc_iso(rules.utc_now()), via=source.via)
+                looked, found = watch.read(reader, frame, voter.pending(started), started)
                 vote = None
-                if not found:
+                if not looked:
+                    pass  # same picture as before and no vote in progress: nothing new to learn
+                elif not found:
                     voter.update(None, 0.0, started)
                     if source.is_mobile:  # a webcam logs only frames with text, to keep it readable
                         log(role, f"{_frame_label(frame, source)} | OCR: no plate text")
@@ -1128,7 +1356,8 @@ def run_gate(role: str, store, stop: threading.Event, fps: float = 4.0) -> None:
                     _deliver(role, handle, vote, crop, stop)
         except Exception as err:  # noqa: BLE001 - e.g. network blip: keep watching
             _report_error(role, err)
-        stop.wait(max(0.0, 1.0 / fps - (time.time() - started)))
+        source.pause(stop, started, period)
+    beats.close()
     _shutdown_source(store, role, source)
 
 

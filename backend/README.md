@@ -4,16 +4,18 @@ FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the ba
 
 | File | What it does |
 |---|---|
-| `rules.py` | Pure business rules: UTC/IST time, exact `duration_seconds`, Indian plate normalization + quality gate, `SlotDebouncer` (3 occupied / 5 empty frames), `PlateVoter` (3 agreeing reads, 15 s cooldown), entry/exit routing. |
+| `rules.py` | Pure business rules: UTC/IST time, exact `duration_seconds`, Indian plate normalization + quality gate, `SlotDebouncer` (2 occupied / 3 empty frames), `PlateVoter` (3 agreeing reads, 15 s cooldown), entry/exit routing. |
 | `db.py` | Supabase client + session state machine: `process_entry`, `process_exit`, review items with plate crops, slot status, camera heartbeats. |
 | `vision.py` | `FrameSource` (phone or local webcam), `SlotDetector` (COCO YOLO for angled cameras + YOLO-OBB for straight-down cameras, occupancy by footprint overlap), `detect_slot_polygons` (OpenCV painted-line bay finder), `PlateReader` (CLAHE + PaddleOCR), and the worker loops. |
-| `main.py` | FastAPI: `GET /health`, `POST /api/v1/test-frame/{role}`, `POST /api/v1/auto-detect-slots`. |
+| `main.py` | FastAPI: `GET /health`, `POST /api/v1/test-frame/{role}`, `POST /api/v1/auto-detect-slots`, `POST /api/v1/ingest/{role}`. |
 | `run.py` | One launcher: 3 worker threads + the API on `http://127.0.0.1:8000`. |
 | `tests/test_rules.py` | Tests for the rules and the entry/exit routing (fake Supabase, no models needed). |
 | `tests/test_vision.py` | Auto-detect tests: synthetic 2×5 lots, blank/noise/partial fallbacks, the trigger handler, the endpoint. |
+| `tests/test_live_path.py` | Phone frame to database: pushes, Storage fallback, batched writes, sign-in, tunnel guard, OCR skipping. |
 | `tests/test_slot_detector.py` | Occupancy logic (no models) plus real-image checks on `data\test_slots\` (skipped when the images or weights are absent). |
 | `scripts/train_slot_detector.py` | Experiment: fine-tune YOLO on the two mall-garage photos and benchmark it against the live detector (see section 7). |
-| `requirements.txt` / `requirements-dev.txt` | Runtime packages / test and lint extras (`pytest`, `httpx`, `ruff`; includes the runtime file). |
+| `scripts/benchmark_latency.py` | CPU per frame and camera-to-portal time, with simulated network delays (writes nothing). |
+| `requirements.txt` / `requirements-dev.txt` | Runtime packages / test and lint extras (`pytest`, `ruff`; includes the runtime file). |
 | `ruff.toml` | Lint rules for this folder. |
 
 ## 1. Setup (once)
@@ -24,7 +26,7 @@ All commands run from the repository root.
 .venv\Scripts\python -m pip install -r backend\requirements-dev.txt
 ```
 
-(`requirements-dev.txt` installs the runtime packages from `requirements.txt` plus `pytest`, `httpx` and `ruff`;
+(`requirements-dev.txt` installs the runtime packages from `requirements.txt` plus `pytest` and `ruff`;
 a machine that only runs the workers can install `requirements.txt` alone.)
 
 PaddleOCR installs `opencv-contrib-python` (a GUI build). The project uses headless OpenCV only, so swap it back:
@@ -152,7 +154,7 @@ Without `-F file=...` it uses the newest `live-frames/epcet/slots.jpg`. Add `?co
 .venv\Scripts\ruff check backend
 ```
 
-67 tests; the 7 real-image tests skip themselves without the photos in `data\test_slots\` and the `models\*.pt` weights.
+97 tests; the 7 real-image tests skip themselves without the photos in `data\test_slots\` and the `models\*.pt` weights.
 
 ## 7. Slot-detector experiment (optional)
 
@@ -173,6 +175,17 @@ Add `prepare`, `train` or `benchmark` to run one step. Everything it writes is g
 The mall photos are its training data, so this does not show that it generalizes, and it beats the live detector nowhere.
 It therefore stays off. To try it on the slot camera only, set `SLOT_WEIGHTS=slot_mall_exp.pt` in `backend\.env`.
 
+## 8. Fast Direct mode (optional)
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:8000
+```
+
+Paste the printed `https://` address into *Camera → Fast Direct URL* on the phone. It then POSTs each JPEG to
+`/api/v1/ingest/<role>` with the operator's sign-in token (checked with Supabase, cached for 5 minutes), and the frame goes
+straight to that role's worker. Empty field, wrong address or dead tunnel: the phone uses Supabase Storage as before.
+Through a tunnel every other endpoint answers 404. Set `ADMIN_ORIGIN` if the admin site is not on `*.vercel.app`.
+
 ## Rules the backend enforces
 
 - **Time:** stored as UTC ISO-8601; `duration_seconds = max(0, int((exit_at - entry_at).total_seconds()))`, correct across midnight. Shown to humans in `Asia/Kolkata`.
@@ -180,7 +193,8 @@ It therefore stays off. To try it on the slot camera only, set `SLOT_WEIGHTS=slo
 - **Entry:** an existing active session for the plate → review (`duplicate_active_session`); otherwise a new `active` session.
 - **Exit:** no active session → review (`unmatched_exit`); otherwise the session is closed with `exit_at` and `duration_seconds`.
 - **Idempotent:** every event has a deterministic `event_uuid`; retrying it never creates a second row.
-- **Slots:** a bay turns `occupied` after 3 occupied frames in a row, `available` after 5 empty frames in a row; `updated_at` is set by the database clock.
+- **Slots:** a bay turns `occupied` after 2 occupied frames in a row, `available` after 3 empty ones, each spanning at least 0.4 s
+  (`SLOT_OCCUPY_FRAMES`, `SLOT_VACATE_FRAMES`); changed bays are written in one request; `updated_at` is set by the database clock.
 - **Slot cameras, any angle:** every frame goes through both COCO `yolo26n.pt` (cars seen from the side, e.g. angled CCTV)
   and `yolo26n-obb.pt` (`small`/`large vehicle` seen from straight above, where COCO finds nothing). The OBB input size
   is chosen from the bay polygons so a bay is about 80 px for the model. Duplicates are merged (the more confident one is
@@ -189,4 +203,4 @@ It therefore stays off. To try it on the slot camera only, set `SLOT_WEIGHTS=slo
   angled COCO box it is a band 20-75 % of a bay depth above the box bottom, because the roof leans over the bay behind and the
   lowest edge over the bay in front. Measuring in bay depths makes it fit both a high camera and a low garage camera. The best bay needs at least 25 % of the footprint; a second bay is also marked only when the car really stands 40 %
   in it.
-- **Gate:** a plate needs 3 agreeing reads; the same plate (and reads 1-2 characters away from it) is then ignored for 15 s; reads that never agree go to review. A failed Supabase write is retried with the same `event_uuid`.
+- **Gate:** a plate needs 3 agreeing reads (`PLATE_AGREE`); text with fewer than two digits is a sign and ignored; the same plate (and reads 1-2 characters away from it) is then ignored for 15 s; reads that never agree go to review. A failed Supabase write is retried with the same `event_uuid`.

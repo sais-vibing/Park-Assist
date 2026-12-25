@@ -158,30 +158,34 @@ def make_event_uuid(facility_id: str, role: str, plate_raw: str, occurred_at: da
 class SlotDebouncer:
     """Turns jumpy per-frame sightings into steady bay states.
 
-    available -> occupied needs 3 consecutive 'occupied' frames.
-    occupied -> available needs 5 consecutive 'empty' frames.
+    available -> occupied needs 2 consecutive 'occupied' frames.
+    occupied -> available needs 3 consecutive 'empty' frames.
+    Both must also span `min_seconds`: frames can arrive every 0.3 s, and two pictures of the same
+    instant prove no more than one. Frames come about 0.3-0.7 s apart, so a bay flips in about 0.5-1.5 s
+    and a single wrong frame never flips it.
     Why slower to free a bay: a person walking past a parked car must not flip it to
     'available' and send a driver to a taken bay. A bay is 'unknown' until proven.
     """
 
-    def __init__(self, occupy_frames: int = 3, vacate_frames: int = 5):
+    def __init__(self, occupy_frames: int = 2, vacate_frames: int = 3, min_seconds: float = 0.4):
         self.occupy_frames = occupy_frames
         self.vacate_frames = vacate_frames
+        self.min_seconds = min_seconds
         self.reset()
 
     def reset(self) -> None:
         """Forget everything (new layout, or the camera went quiet)."""
         self._state: dict[str, str] = {}
-        self._run: dict[str, tuple[bool, int]] = {}  # slot -> (what we keep seeing, how many frames)
+        self._run: dict[str, tuple[bool, int, float]] = {}  # slot -> (what we keep seeing, how many frames, since)
 
-    def update(self, seen: dict[str, bool]) -> dict[str, str]:
-        """`seen` = {slot_id: vehicle_inside_this_frame}. Returns the committed state per slot."""
+    def update(self, seen: dict[str, bool], now: float) -> dict[str, str]:
+        """`seen` = {slot_id: vehicle_inside_this_frame} at time `now` (s). Returns the committed state per slot."""
         for slot_id, occupied in seen.items():
-            last, count = self._run.get(slot_id, (occupied, 0))
-            count = count + 1 if last == occupied else 1
-            self._run[slot_id] = (occupied, count)
+            last, count, since = self._run.get(slot_id, (occupied, 0, now))
+            count, since = (count + 1, since) if last == occupied else (1, now)
+            self._run[slot_id] = (occupied, count, since)
             needed = self.occupy_frames if occupied else self.vacate_frames
-            if count >= needed:
+            if count >= needed and now - since >= self.min_seconds:
                 self._state[slot_id] = "occupied" if occupied else "available"
         return {slot_id: self._state.get(slot_id, "unknown") for slot_id in seen}
 
@@ -202,8 +206,9 @@ class PlateVoter:
     * Reads that keep disagreeing (>= `unreadable_reads` of them spanning >= `unreadable_seconds`)
       -> one event with the most common text and confidence 0, so the quality gate sends it
       to a human. We never guess. Such "unreadable" events also respect the cooldown.
-    Why an 8 s window: a phone sends ~1 frame/s and download + YOLO + OCR takes ~1.5 s per frame,
-    so 5 reads span ~6-7 s. A shorter window made the "unreadable -> review" path unreachable.
+    Only the SAME plate (or a near-miss of it) is silenced; a different car is read straight away.
+    Why an 8 s window: on a slow uplink frames can still arrive ~1.5 s apart, so 5 reads span ~6-7 s.
+    A shorter window made the "unreadable -> review" path unreachable.
     """
 
     def __init__(self, agree: int = 3, window: float = 8.0, cooldown: float = 15.0,
@@ -215,6 +220,10 @@ class PlateVoter:
         self.last_status = ""  # what the last update did, for the live log: '2/3', 'cooldown', ...
 
     UNREADABLE = "<unreadable>"
+
+    def pending(self, now: float) -> bool:
+        """Is a vote in progress? Then every frame must be read, even if the picture barely changed."""
+        return any(now - r[0] <= self.window for r in self._reads)
 
     def _cooling(self, key: str, now: float) -> bool:
         last = self._last_event.get(key)

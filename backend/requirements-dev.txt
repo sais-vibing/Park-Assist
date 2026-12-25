@@ -2,5 +2,4 @@
 #   .venv\Scripts\python -m pip install -r backend\requirements-dev.txt
 -r requirements.txt
 pytest>=8.0
-httpx>=0.27     # fastapi.testclient.TestClient (tests/test_vision.py endpoint tests)
 ruff>=0.6
