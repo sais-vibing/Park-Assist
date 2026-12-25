@@ -1,6 +1,6 @@
 # Park Assist: current state (handover)
 
-Updated 2026-12-21. Rules and architecture: `CLAUDE.md`. Public overview and setup: `README.md`.
+Updated 2026-12-25. Rules and architecture: `CLAUDE.md`. Public overview and setup: `README.md`.
 
 ## Done and on `main` (Vercel auto-deploys both sites from `main`)
 - Backend complete: FastAPI + YOLO (`yolo26n.pt`, `yolo26n-obb.pt`) + PaddleOCR English. 60/60 pytest pass and
@@ -14,6 +14,12 @@ Updated 2026-12-21. Rules and architecture: `CLAUDE.md`. Public overview and set
   `backend/ruff.toml`, `backend/requirements-dev.txt`, `.gitignore` / `.claudeignore`, README rewrite.
   Verified by a computed-style diff (every element, old vs new) on every page/state at 1440×900, 390×844 and 844×390:
   no visual change, 0 console errors, 0 failed requests (local preview, sample data).
+- **Mall-garage camera + training experiment (2026-12-25).** `footprint()` in `vision.py` now measures the ground band in
+  bay depths, not box heights: on the low garage camera the old band put the cars in 02/04 into 03/05 and lost 10. The
+  live detector is now exact on all 5 local photos (50/50 bays, 0 false positives, ~35 ms/frame). 67/67 pytest, ruff clean.
+  `backend/scripts/train_slot_detector.py` builds `data/train_mall/`, trains `models/slot_mall_exp.pt` (15 CPU epochs) and
+  prints the benchmark: 4/5 photos alone (blind to straight-down cars), 5/5 with OBB. No gain, so it is NOT the default;
+  opt in for the slot camera only with `SLOT_WEIGHTS=slot_mall_exp.pt` in `backend/.env`.
 - NOT yet verified on a real phone or against the live Supabase project (see Next).
 
 ## File map
@@ -43,7 +49,7 @@ admin-web/
   - review: `revSeg` (`[data-f]`), `reviewGrid` (`[data-id]`, `[data-plate]`, `[data-note]`, `[data-act]`).
 - `assets/favicon.svg`, `api/config.js`, `vercel.json`
 
-backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `tests/`, `requirements.txt`,
+backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `scripts/`, `tests/`, `requirements.txt`,
 `requirements-dev.txt` (pytest, httpx, ruff), `ruff.toml`, `.env.example`.
 
 ## Gotchas
@@ -51,6 +57,9 @@ backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `tests/`, `requ
 - Review reason codes written by the backend: `low_confidence_or_invalid_plate`, `duplicate_active_session`,
   `unmatched_exit`, `exit_before_entry`. The localhost preview seeds older demo codes (`unreadable`, `invalid_plate`,
   `duplicate_entry`, `conflict`); `REASONS` and the `.r-*` chips cover both sets.
+- Low cameras: a car parked in front can hide the bottom of the car behind, which then counts for the next bay (seen in a
+  crude cut-and-paste full garage: 02 read as 03 with 1 taken). Needs a real full-garage photo; a higher camera avoids it.
+- Local test photos live in `data/test_slots/` (5 files, git-ignored); tests skip per missing photo.
 - Overhead OBB detection scales from the bay polygons; bad polygons → bad occupancy. Auto-Detect needs an empty lot.
 - iPhone portrait streams 720×1280; the 16:9 viewfinder is matched by a centered 16:9 crop on the stream AND the
   Auto-Detect canvas (`crop16x9`/`drawCropped`). Polygons saved before `59c3055` on a portrait stream are stale.

@@ -12,6 +12,7 @@ FastAPI + OpenCV + Ultralytics YOLO + PaddleOCR, writing to Supabase with the ba
 | `tests/test_rules.py` | Tests for the rules and the entry/exit routing (fake Supabase, no models needed). |
 | `tests/test_vision.py` | Auto-detect tests: synthetic 2×5 lots, blank/noise/partial fallbacks, the trigger handler, the endpoint. |
 | `tests/test_slot_detector.py` | Occupancy logic (no models) plus real-image checks on `data\test_slots\` (skipped when the images or weights are absent). |
+| `scripts/train_slot_detector.py` | Experiment: fine-tune YOLO on the two mall-garage photos and benchmark it against the live detector (see section 7). |
 | `requirements.txt` / `requirements-dev.txt` | Runtime packages / test and lint extras (`pytest`, `httpx`, `ruff`; includes the runtime file). |
 | `ruff.toml` | Lint rules for this folder. |
 
@@ -151,7 +152,26 @@ Without `-F file=...` it uses the newest `live-frames/epcet/slots.jpg`. Add `?co
 .venv\Scripts\ruff check backend
 ```
 
-60 tests; the 5 real-image tests skip themselves without `data\test_slots\*.png` and the `models\*.pt` weights.
+67 tests; the 7 real-image tests skip themselves without the photos in `data\test_slots\` and the `models\*.pt` weights.
+
+## 7. Slot-detector experiment (optional)
+
+```powershell
+.venv\Scripts\python backend\scripts\train_slot_detector.py
+```
+
+Builds `data\train_mall\` (40 augmented pictures from `mall_empty.jpg` and `mall_five_cars.jpg`), fine-tunes `yolo26n.pt`
+for 15 epochs on the CPU (about 2 minutes), saves `models\slot_mall_exp.pt` and prints a comparison on the five test photos.
+Add `prepare`, `train` or `benchmark` to run one step. Everything it writes is git-ignored; the live weights are only read.
+
+| Detector | Exact photos | Bays right | False positives | CPU per frame |
+|---|---|---|---|---|
+| Live `SlotDetector` (`yolo26n` + `yolo26n-obb`) | 5 / 5 | 50 / 50 | 0 | about 35 ms |
+| `slot_mall_exp` alone | 4 / 5 (misses all 3 cars seen from straight above) | 47 / 50 | 0 | about 23 ms |
+| `slot_mall_exp` + `yolo26n-obb` | 5 / 5 | 50 / 50 | 0 | about 36 ms |
+
+The mall photos are its training data, so this does not show that it generalizes, and it beats the live detector nowhere.
+It therefore stays off. To try it on the slot camera only, set `SLOT_WEIGHTS=slot_mall_exp.pt` in `backend\.env`.
 
 ## Rules the backend enforces
 
@@ -166,7 +186,7 @@ Without `-F file=...` it uses the newest `live-frames/epcet/slots.jpg`. Add `?co
   is chosen from the bay polygons so a bay is about 80 px for the model. Duplicates are merged (the more confident one is
   kept; a COCO box spanning two overhead cars is dropped).
 - **Which bay:** a vehicle's footprint must overlap the bay. For overhead boxes the footprint is the rotated box itself; for an
-  angled COCO box it is the 25-80 % height band, because the roof leans over the bay behind and the side panel over the bay in
-  front. The best bay needs at least 25 % of the footprint; a second bay is also marked only when the car really stands 40 %
+  angled COCO box it is a band 20-75 % of a bay depth above the box bottom, because the roof leans over the bay behind and the
+  lowest edge over the bay in front. Measuring in bay depths makes it fit both a high camera and a low garage camera. The best bay needs at least 25 % of the footprint; a second bay is also marked only when the car really stands 40 %
   in it.
 - **Gate:** a plate needs 3 agreeing reads; the same plate (and reads 1-2 characters away from it) is then ignored for 15 s; reads that never agree go to review. A failed Supabase write is retried with the same `event_uuid`.

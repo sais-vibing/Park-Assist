@@ -1,6 +1,6 @@
 """SlotDetector: two vehicle models merged, occupancy by footprint overlap, and the real test images.
 
-The logic tests need no models. The real-image tests use data/test_slots/*.png and models/*.pt,
+The logic tests need no models. The real-image tests use data/test_slots/ and models/*.pt,
 which are git-ignored, so they skip themselves on a machine that does not have them.
 """
 
@@ -12,6 +12,7 @@ cv2 = pytest.importorskip("cv2")
 np = pytest.importorskip("numpy")
 
 import vision  # imported after importorskip on purpose
+from scripts import train_slot_detector as lab
 
 W, H = 1000, 600
 
@@ -49,6 +50,25 @@ def test_angled_car_roof_does_not_bleed_into_the_bay_behind():
     seen = vision.assign_bays([car], BAYS, W, H)
     assert seen == {"A1": False, "A2": True, "A3": False}
     assert set(car["bays"]) == {"A2"}
+
+
+def test_low_camera_measures_the_footprint_in_bay_depths():
+    # Low garage camera: the bay looks 100 px deep but the car box is 220 px tall, mostly body above the ground.
+    car = coco(120, 170, 380, 390)
+    assert vision.assign_bays([car], BAYS, W, H) == {"A1": False, "A2": False, "A3": True}
+    assert set(car["bays"]) == {"A3"}
+
+
+def test_footprint_of_a_box_no_taller_than_its_bay_is_the_25_to_80_percent_band():
+    for depth in (None, 100, 150):
+        band = vision.footprint(coco(0, 0, 200, 100), depth)
+        assert np.allclose(band, [[0, 25], [200, 25], [200, 80], [0, 80]])
+
+
+def test_bay_depth_is_right_for_tilted_rows_and_any_corner_order():
+    tilted = np.array([[0, 0], [100, 50], [100, 150], [0, 100]], np.float32)  # 100 px deep, 150 px tall outline
+    assert vision._depth_in_frame(tilted) == pytest.approx(100)
+    assert vision._depth_in_frame(tilted[::-1]) == pytest.approx(100)
 
 
 def test_car_straddling_two_bays_marks_both():
@@ -96,14 +116,22 @@ def test_overhead_input_size_follows_bay_size():
 # ------------------------------------------ real test images (optional) ----
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data" / "test_slots"
-needs_images = pytest.mark.skipif(not (DATA / "empty_lot.png").exists(), reason="data/test_slots not present")
 needs_models = pytest.mark.skipif(
     not ((ROOT / "models" / "yolo26n.pt").exists() and (ROOT / "models" / vision.OBB_WEIGHTS).exists()),
     reason="YOLO weights not present in models/")
 
 
+def needs(*names):
+    missing = [name for name in names if not (DATA / name).exists()]
+    return pytest.mark.skipif(bool(missing), reason=f"not in data/test_slots: {', '.join(missing)}")
+
+
 def load(name):
-    return cv2.imread(str(DATA / f"{name}.png"))
+    return cv2.imread(str(DATA / name))
+
+
+def occupied(detector, name):
+    return sorted(bay for bay, taken in detector.raw_occupancy(load(name)).items() if taken)
 
 
 def assert_on_painted_lines(polys, w, h):
@@ -116,54 +144,76 @@ def assert_on_painted_lines(polys, w, h):
             assert abs(tly - dividers[pos]) < 12 and abs(bry - dividers[pos + 1]) < 12
 
 
-@needs_images
+@needs("empty_lot.png")
 def test_real_empty_lot_bays_match_the_painted_lines():
-    result = vision.detect_slot_polygons(load("empty_lot"))
+    result = vision.detect_slot_polygons(load("empty_lot.png"))
     assert result["ok"] is True
-    assert_on_painted_lines(result["polygons"], *load("empty_lot").shape[1::-1])
+    assert_on_painted_lines(result["polygons"], *load("empty_lot.png").shape[1::-1])
 
 
-@needs_images
+@needs("three_cars.png")
 def test_real_parked_lot_is_right_or_refused():
     # Today parked cars make the detector refuse (use an empty lot); a future version may succeed,
     # but it must then be right, never a wrong layout.
-    result = vision.detect_slot_polygons(load("three_cars"))
+    result = vision.detect_slot_polygons(load("three_cars.png"))
     if result["ok"]:
-        assert_on_painted_lines(result["polygons"], *load("three_cars").shape[1::-1])
+        assert_on_painted_lines(result["polygons"], *load("three_cars.png").shape[1::-1])
 
 
-@needs_images
+@needs("angled_three_cars.png")
 def test_real_angled_view_falls_back_to_manual():
-    assert vision.detect_slot_polygons(load("angled_three_cars"))["ok"] is False
+    assert vision.detect_slot_polygons(load("angled_three_cars.png"))["ok"] is False
 
 
-@needs_images
+@needs("empty_lot.png", "three_cars.png")
 @needs_models
 def test_real_images_report_exact_occupancy():
-    polys = vision.detect_slot_polygons(load("empty_lot"))["polygons"]
-    detector = vision.SlotDetector(polys)
-    assert not any(detector.raw_occupancy(load("empty_lot")).values())
-    three = detector.raw_occupancy(load("three_cars"))
-    assert sorted(k for k, v in three.items() if v) == ["A2", "A4", "B3"]
+    detector = vision.SlotDetector(vision.detect_slot_polygons(load("empty_lot.png"))["polygons"])
+    assert occupied(detector, "empty_lot.png") == []
+    assert occupied(detector, "three_cars.png") == ["A2", "A4", "B3"]
     assert len(detector.last_vehicles) == 3
 
 
-@needs_images
+@needs("angled_three_cars.png")
 @needs_models
 def test_real_angled_cctv_finds_all_three_cars():
-    # Bays placed by hand on the angled photo (what the operator drags in the admin editor).
-    w, h = 1672, 941
-    a = [((497, 87), (788, 120)), ((420, 168), (733, 210)), ((315, 305), (655, 352)),
-         ((233, 425), (590, 470)), ((118, 600), (500, 665)), ((20, 738), (432, 810))]
-    b = [((1190, 160), (1535, 195)), ((1155, 265), (1515, 310)), ((1110, 390), (1500, 437)),
-         ((1060, 548), (1478, 612)), ((1012, 690), (1462, 772)), ((955, 857), (1450, 935))]
-    polys = {}
-    for row, lines in (("A", a), ("B", b)):
-        for i in range(5):
-            (tl, tr), (bl, br) = lines[i], lines[i + 1]
-            polys[f"{row}{i + 1}"] = [[x / w, y / h] for x, y in (tl, tr, br, bl)]
-    detector = vision.SlotDetector(polys)
-    seen = detector.raw_occupancy(load("angled_three_cars"))
-    assert sorted(k for k, v in seen.items() if v) == ["A2", "A4", "B3"]
+    detector = vision.SlotDetector(lab.ANGLED_BAYS)
+    assert occupied(detector, "angled_three_cars.png") == ["A2", "A4", "B3"]
     assert len(detector.last_vehicles) == 3
     assert all(v["conf"] >= 0.5 for v in detector.last_vehicles)
+
+
+@needs("mall_empty.jpg")
+@needs_models
+def test_real_empty_mall_garage_is_all_free():
+    assert occupied(vision.SlotDetector(lab.MALL_BAYS), "mall_empty.jpg") == []
+
+
+@needs("mall_five_cars.jpg")
+@needs_models
+def test_real_mall_garage_has_no_roof_spill():
+    detector = vision.SlotDetector(lab.MALL_BAYS)
+    assert occupied(detector, "mall_five_cars.jpg") == ["02", "04", "06", "08", "10"]
+    assert len(detector.last_vehicles) == 5
+    # Each car stands clearly in ONE bay: 02 does not lean into 03, nor 08 into 09.
+    assert all(len(v["bays"]) == 1 and max(v["bays"].values()) >= 0.85 for v in detector.last_vehicles)
+
+
+# ------------------------------------------- training script, SLOT_WEIGHTS ----
+def test_augmented_labels_stay_inside_the_picture():
+    image = np.full((756, 1344, 3), 128, np.uint8)
+    rng = lab.random.Random(1)
+    for _ in range(30):
+        picture, boxes = lab.augment(image, list(lab.MALL_CARS.values()), rng)
+        height, width = picture.shape[:2]
+        assert all(0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height for x1, y1, x2, y2 in boxes)
+    assert lab.yolo_label([(0, 0, 50, 100)], 100, 100) == "2 0.250000 0.500000 0.500000 1.000000\n"
+
+
+def test_slot_weights_is_opt_in_and_a_wrong_name_is_an_error(monkeypatch):
+    monkeypatch.setattr(vision, "load_yolo", lambda: "live model")
+    monkeypatch.delenv("SLOT_WEIGHTS", raising=False)
+    assert vision.load_slot_yolo() == "live model"
+    monkeypatch.setenv("SLOT_WEIGHTS", "does_not_exist.pt")
+    with pytest.raises(RuntimeError, match=r"does_not_exist\.pt was not found"):
+        vision.load_slot_yolo()

@@ -229,6 +229,33 @@ def load_yolo():
         return _yolo
 
 
+_slot_yolo = None
+
+
+def load_slot_yolo():
+    """The street-level model for the SLOT camera only: yolo26n.pt unless SLOT_WEIGHTS names another file.
+
+    SLOT_WEIGHTS=slot_mall_exp.pt (in backend/.env) opts in to an experimental models/*.pt trained with
+    scripts/train_slot_detector.py. Off by default; the gate cameras never use it. A wrong name stops the
+    slots worker with a clear error instead of quietly running a different model.
+    """
+    global _slot_yolo
+    name = Path((os.environ.get("SLOT_WEIGHTS") or "").strip()).name
+    if not name:
+        return load_yolo()
+    with _yolo_lock:
+        if _slot_yolo is None:
+            if not (MODELS / name).is_file():
+                raise RuntimeError(f"SLOT_WEIGHTS={name} was not found in {MODELS}")
+            from ultralytics import YOLO
+
+            model = YOLO(str(MODELS / name))
+            _warm_up(lambda img: model.predict(img, imgsz=640, device="cpu", verbose=False))
+            _slot_yolo = model
+            MODEL_INFO["slot_detector"] = f"{name} (SLOT_WEIGHTS, experimental)"
+        return _slot_yolo
+
+
 def _warm_up(predict) -> None:
     """Run a model once on a blank picture while loading.
 
@@ -245,9 +272,9 @@ def detect_vehicles(frame, conf: float = 0.25) -> list[list[float]]:
     return [v["box"] for v in detect_coco_vehicles(frame, conf)]
 
 
-def detect_coco_vehicles(frame, conf: float = 0.25) -> list[dict]:
+def detect_coco_vehicles(frame, conf: float = 0.25, model=None) -> list[dict]:
     """COCO yolo26n: good for angled CCTV / gate cameras (side and front views of cars)."""
-    model = load_yolo()
+    model = model or load_yolo()
     with _yolo_lock:
         result = model.predict(frame, classes=VEHICLE_CLASSES, conf=conf, imgsz=640, device="cpu", verbose=False)[0]
     out = []
@@ -389,8 +416,9 @@ def detect_slot_vehicles(frame, polygons: dict[str, list] | None = None) -> tupl
     """Both models on one frame. Returns (vehicles, CPU time in ms per model)."""
     height, width = frame.shape[:2]
     timings = {}
+    model = load_slot_yolo()
     started = time.perf_counter()
-    coco = detect_coco_vehicles(frame)
+    coco = detect_coco_vehicles(frame, model=model)
     timings["coco_ms"] = (time.perf_counter() - started) * 1000
     overhead = []
     if overhead_available():
@@ -403,24 +431,38 @@ def detect_slot_vehicles(frame, polygons: dict[str, list] | None = None) -> tupl
 
 
 # ================================================================= slots ====
-FOOT_TOP, FOOT_BOTTOM = 0.25, 0.80  # the ground band of an angled-camera COCO box (see footprint)
+# The ground band of an angled-camera COCO box, measured UP from the box bottom in bay depths (see footprint).
+FOOT_FAR, FOOT_NEAR = 0.75, 0.20
 
 
-def footprint(vehicle: dict) -> list[list[float]]:
+def footprint(vehicle: dict, bay_depth: float | None = None) -> list[list[float]]:
     """The part of a vehicle that actually stands in its bay, as a convex polygon in pixels.
 
-    Overhead (OBB) box: the rotated box IS the footprint. COCO box from an angled camera: the middle
-    band, 25 %-80 % of the box height. Why: from a raised camera the roof and windscreen (top of the
-    box) lie over the bay BEHIND the car, and the near side panel (bottom of the box) over the bay IN
-    FRONT; the ground under the car shows up in between. Measured on the angled test image with
-    hand-placed bays: full box -> up to 11 % of the car counted in a neighbour bay, bottom 45 % -> 23 %,
-    this band -> at most 1 %, with 93-99 % in the right bay.
+    Overhead (OBB) box: the rotated box IS the footprint. COCO box from an angled camera: a band near the
+    bottom of the box. The roof and windscreen (top of the box) lie over the bay BEHIND the car, and the
+    lowest edge can touch the bay IN FRONT.
+
+    Why the band is measured in bay depths and not in box heights: the lower the camera, the flatter the bays
+    look and the more of the box is car body standing up from the ground. On the angled lot a box is ~1.2 bays
+    tall, in the mall garage 1.4-2.5 bays; a fixed 25-80 % band put the mall cars in 02 and 04 into 03 and 05.
+    A box no taller than its bay gets exactly that 25-80 % band.
     """
     if vehicle["model"] == "obb":
         return vehicle["corners"]
     x1, y1, x2, y2 = vehicle["box"]
-    top, bottom = y1 + FOOT_TOP * (y2 - y1), y1 + FOOT_BOTTOM * (y2 - y1)
+    depth = min(y2 - y1, bay_depth or y2 - y1)
+    top, bottom = y2 - FOOT_FAR * depth, y2 - FOOT_NEAR * depth
     return [[x1, top], [x2, top], [x2, bottom], [x1, bottom]]
+
+
+def _depth_in_frame(bay) -> float:
+    """How tall a bay looks: the length of the vertical line through its middle (right for tilted rows too)."""
+    middle = float(bay[:, 0].mean())
+    ys = []
+    for (xa, ya), (xb, yb) in zip(bay.tolist(), [*bay[1:].tolist(), bay[0].tolist()]):
+        if xa != xb and min(xa, xb) <= middle <= max(xa, xb):
+            ys.append(ya + (yb - ya) * (middle - xa) / (xb - xa))
+    return max(ys) - min(ys) if ys else 0.0
 
 
 def bay_overlaps(vehicle: dict, polygons: dict[str, list], width: int, height: int) -> dict[str, float]:
@@ -428,17 +470,24 @@ def bay_overlaps(vehicle: dict, polygons: dict[str, list], width: int, height: i
     import cv2
     import numpy as np
 
-    foot = np.array(footprint(vehicle), np.float32)
-    foot_area = float(cv2.contourArea(foot))
-    if foot_area <= 0:
-        return {}
-    out = {}
-    for slot_id, poly in polygons.items():
-        bay = np.array([[x * width, y * height] for x, y in poly], np.float32)
-        area, _ = cv2.intersectConvexConvex(foot, bay)
-        if area > 0:
-            out[slot_id] = float(area) / foot_area
-    return out
+    bays = {k: np.array([[x * width, y * height] for x, y in poly], np.float32) for k, poly in polygons.items()}
+
+    def shares(foot) -> dict[str, float]:
+        foot = np.array(foot, np.float32)
+        area = float(cv2.contourArea(foot))
+        if area <= 0:
+            return {}
+        inside = {k: float(cv2.intersectConvexConvex(foot, bay)[0]) / area for k, bay in bays.items()}
+        return {k: share for k, share in inside.items() if share > 0}
+
+    if vehicle["model"] == "obb":
+        return shares(footprint(vehicle))
+    # The bay under the lower half of the box tells how deep a bay looks at that distance from the camera.
+    x1, y1, x2, y2 = vehicle["box"]
+    middle = (y1 + y2) / 2
+    near = shares([[x1, middle], [x2, middle], [x2, y2], [x1, y2]])
+    depth = _depth_in_frame(bays[max(near, key=near.get)]) if near else None
+    return shares(footprint(vehicle, depth))
 
 
 MIN_BAY_SHARE = 0.25  # a vehicle claims its best bay only with at least this share of its footprint
@@ -953,7 +1002,7 @@ def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
     try:
         source = FrameSource("slots", spec, store)
         log("slots", f"loading YOLO + overhead YOLO-OBB ... (source: {spec}, {source.path})")
-        load_yolo()
+        load_slot_yolo()
         overhead_available()  # loads and warms up yolo26n-obb.pt; COCO-only if it cannot
         detector = SlotDetector(store.slot_polygons())
     except Exception as err:
@@ -964,8 +1013,8 @@ def run_slots(store, stop: threading.Event, fps: float = 2.0) -> None:
     detect_state: dict = {}
     _drop_stale_detect_request(store)
     _status("slots", state="running")
-    log("slots", f"ready: {len(detector.polygons)} bay polygons, {MODEL_INFO.get('detector')} + "
-                 f"{MODEL_INFO.get('overhead')}")
+    street_model = MODEL_INFO.get("slot_detector") or MODEL_INFO.get("detector")
+    log("slots", f"ready: {len(detector.polygons)} bay polygons, {street_model} + {MODEL_INFO.get('overhead')}")
     while not stop.is_set():
         started = time.time()
         try:
