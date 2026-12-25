@@ -31,6 +31,12 @@ Updated 2026-12-25. Rules and architecture: `CLAUDE.md`. Public overview and set
   but loose (worst bay IoU 0.62-0.77: a hidden divider guessed off, or a row edge on the kerb). None of the 7 changed the
   occupancy. For an oblique camera run Auto-Detect on an empty lot. Refusing layouts with paint inside a bay was tried: it
   caught none of the 7 and cost good results.
+- **Slot camera off → every bay `unknown` in the admin dashboard (2026-12-25).** Stop writes it at once (`slotCameraStopped()`);
+  silence over 10 s blanks the screen (`watchSlotCamera()`), and the slots worker resets the rows once (`reset_slots()`).
+  Free slots and Occupancy show a grey `—` while no bay is known. The worker's reset skips bays written after the camera was gone
+  (`updated_at`, database clock), so taps by hand survive. After a quick Stop → Start the worker finds the `unknown` rows and
+  writes them again within ~3-6 s (`_rewrite_unknown()`). 159/159 pytest, ruff clean. Checked in the browser in preview mode
+  and against an in-memory fake Supabase, not yet against the live project.
 - NOT yet verified on a real phone or against the live Supabase project (see Next).
 
 ## File map
@@ -64,6 +70,8 @@ backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `bay_finder.py`
 `requirements-dev.txt` (pytest, ruff), `ruff.toml`, `.env.example`.
 
 ## Gotchas
+- With the backend off, a camera that drops without Stop leaves old statuses in `slots`: both sites hide them while the
+  heartbeat is stale, but they show again when the camera returns, until the worker reports.
 - `live-frames` bucket only accepts `image/jpeg`: the Auto-Detect request JSON is uploaded with JPEG MIME on purpose.
 - Review reason codes written by the backend: `low_confidence_or_invalid_plate`, `duplicate_active_session`,
   `unmatched_exit`, `exit_before_entry`. The localhost preview seeds older demo codes (`unreadable`, `invalid_plate`,
@@ -98,7 +106,8 @@ backend/: `run.py`, `main.py`, `rules.py`, `db.py`, `vision.py`, `bay_finder.py`
 1. Real phone: open `dashboard.html#camera` (Slot Monitoring), stream from an iPhone in portrait, confirm the uploaded
    `live-frames/epcet/slots.jpg` matches the viewfinder, drag a corner by touch, Save.
 2. Re-run Auto-Detect (empty lot is safest, any angle) or Auto-Place 2×5 and Save polygons (the crop changed in `59c3055`).
-3. Smoke-test the live Vercel sites against Supabase: customer map goes Unknown after 10 s of camera silence,
+3. Smoke-test the live Vercel sites against Supabase: Stop on the phone turns the laptop dashboard and the customer map
+   Unknown at once, customer map goes Unknown after 10 s of camera silence,
    operator login/logout, override, review resolve (check the new reason labels on real review items).
 4. Known, localhost-only: at 1440×900 the preview banner pushes the bottom bay labels ~48 px below the fold on
    `spaces.html#slots/epcet`. Production has no banner, so no action is planned.

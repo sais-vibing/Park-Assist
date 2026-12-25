@@ -127,6 +127,15 @@ class World:
         time.sleep(NETWORK["round_trip"])
         self.states.update(statuses)
 
+    def unknown_slots(self) -> set:
+        time.sleep(NETWORK["round_trip"])
+        return {bay for bay in self.bays if self.states.get(bay, "unknown") == "unknown"}
+
+    def reset_slots(self, beat: dict) -> list:
+        time.sleep(NETWORK["round_trip"])
+        self.states.update(dict.fromkeys(self.bays, "unknown"))
+        return sorted(self.bays)
+
     def process_entry(self, plate: str, confidence: float, crop: bytes, occurred_at=None) -> dict:
         import rules
 

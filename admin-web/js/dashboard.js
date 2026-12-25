@@ -14,6 +14,8 @@ const normPlate = (p) => String(p || '').toUpperCase().replace(/[\s-]/g, ''); //
 const S = {
   db: null, preview: false, user: null,
   slots: [], hb: {}, sessions: [], reviews: [],
+  saved: {}, // slot id -> status as stored in Supabase (the tile can already show 'unknown', see blankSlots)
+  slotsLive: null, // is the slot camera live? null until the first check
   view: 'parking', selected: null, sessFilter: 'active', revFilter: 'open',
   poly: {}, signed: {},
 };
@@ -39,7 +41,7 @@ const sound = (name) => { try { window.Sound?.[name]?.(); } catch { /* sound is 
 // ---------------- Data ----------------
 async function loadSlots() {
   const { data, error } = await S.db.from('slots').select('*').eq('facility_id', FAC).order('row_label').order('position');
-  if (error) throw error; S.slots = data;
+  if (error) throw error; S.slots = data; S.saved = Object.fromEntries(data.map((s) => [s.id, s.status]));
 }
 async function loadHeartbeats() {
   const { data, error } = await S.db.from('camera_heartbeats').select('*').eq('facility_id', FAC);
@@ -67,12 +69,18 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'slots' }, ({ new: row }) => {
       if (!row?.id) return;
       const i = S.slots.findIndex((s) => s.id === row.id);
-      if (detect.pending && i >= 0 && S.slots[i].status === row.status) detectArrived(row);
-      if (i >= 0) S.slots[i] = row; else S.slots.push(row);
+      const sameStatus = S.saved[row.id] === row.status; // a polygon write, not a new report about the bay
+      S.saved[row.id] = row.status;
+      if (detect.pending && i >= 0 && sameStatus) detectArrived(row);
+      // While the camera is off, saving polygons must not bring an old 'free' or 'occupied' back.
+      if (i >= 0) S.slots[i] = sameStatus && !S.slotsLive ? { ...row, status: S.slots[i].status } : row; else S.slots.push(row);
       renderParking();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'camera_heartbeats' }, ({ new: row }) => {
-      if (row?.role) { S.hb[row.role] = row; renderHeartbeats(); }
+      if (!row?.role) return;
+      // The last "alive" can come back just after Stop was pressed here: it is older than the Stop.
+      if (row.is_active && row.role === cam.endedRole && performance.now() < cam.endedUntil) return;
+      S.hb[row.role] = row; renderHeartbeats();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'parking_sessions' }, ({ new: row }) => {
       if (row?.id) { merge(S.sessions, row); renderSessions(); } else later('s', () => loadSessions().then(renderSessions));
@@ -142,11 +150,13 @@ function renderStats() {
   const total = S.slots.length;
   const free = S.slots.filter((s) => s.status === 'available').length;
   const occ = S.slots.filter((s) => s.status === 'occupied').length;
+  const known = free + occ > 0; // no bay known: show a dash, because 0 and 0% would be claims
   const today = istDay(new Date());
   $('sInside').textContent = S.sessions.filter((s) => s.status === 'active').length;
-  $('sFree').textContent = free;
+  ['sFree', 'sOcc'].forEach((id) => $(id).classList.toggle('none', !known));
+  $('sFree').textContent = known ? free : '—';
   $('sToday').textContent = S.sessions.filter((s) => s.entry_at && istDay(new Date(s.entry_at)) === today).length;
-  $('sOcc').textContent = total ? `${Math.round((occ / total) * 100)}%` : '–';
+  $('sOcc').textContent = known ? `${Math.round((occ / total) * 100)}%` : '—';
 }
 let slotKey = '';
 function renderParking() {
@@ -163,7 +173,7 @@ function renderParking() {
   const sel = S.slots.find((s) => s.id === S.selected);
   $('slotMenu').classList.toggle('on', !!sel);
   $('smCode').textContent = sel ? sel.id : '';
-  $('ovMsg').textContent = sel ? `Stored as ${sel.status}.` : 'Select a slot above.';
+  $('ovMsg').textContent = sel ? `Currently ${sel.status}.` : 'Select a slot above.';
   document.querySelectorAll('#ovSeg button').forEach((b) => { b.disabled = !sel || b.dataset.status === sel?.status; });
 }
 
@@ -179,13 +189,41 @@ async function setSlotStatus(id, status) {
   toast(`${id} set to ${status}`);
 }
 
+// ---- Slot camera off or silent: every bay turns unknown ----
+// Only at the moment it goes off (or when the page opens with the camera already off), never on every tick:
+// a bay set by hand while the camera is off must stay as it was set.
+function blankSlots() {
+  S.slots.forEach((s) => { s.status = 'unknown'; });
+  renderParking();
+}
+function watchSlotCamera() {
+  const live = isFresh(S.hb.slots);
+  if (live === S.slotsLive) return;
+  const back = live && S.slotsLive === false;
+  S.slotsLive = live;
+  if (!live) return blankSlots();
+  // Back again: the worker writes only bays that change, so read what is stored instead of waiting for it.
+  if (back && S.db) loadSlots().then(() => (S.slotsLive ? renderParking() : blankSlots())).catch(() => { /* Realtime still updates the bays */ });
+}
+// Stop was pressed on this device: blank the tiles now, and the stored rows (one request) for every other screen.
+function slotCameraStopped() {
+  S.hb.slots = { ...S.hb.slots, is_active: false };
+  S.slotsLive = false;
+  blankSlots();
+  renderHeartbeats();
+  if (S.preview) return;
+  cam.slotsReset = S.db.from('slots').update({ status: 'unknown' }).eq('facility_id', FAC).neq('status', 'unknown')
+    .then(({ error }) => { if (error) toast(`Could not save the bays as unknown: ${error.message}`, true); });
+}
+
 function renderHeartbeats() {
+  watchSlotCamera();
   $('hbPills').innerHTML = Object.entries(ROLES).map(([role, label]) => {
     const hb = S.hb[role];
     const live = isFresh(hb);
     return `<div class="cam-row"><span class="cam-name">${label}<small>${esc(hb?.source_type || 'no source')}</small></span><span class="chip ${live ? 'chip-live' : 'chip-off'}"><i class="dot"></i>${live ? `Live · ${ago(hb.last_seen_at)}` : 'Offline'}</span></div>`;
   }).join('');
-  $('staleBanner').hidden = isFresh(S.hb.slots);
+  $('staleBanner').hidden = S.slotsLive;
 }
 
 // ---------------- Camera (3 modes) ----------------
@@ -193,6 +231,8 @@ const cam = {
   stream: null, role: '', streaming: false, run: 0, frames: 0, deviceId: '',
   beats: Promise.resolve(), beatAt: -Infinity, // last heartbeat, on the performance.now() clock
   direct: '', directRetryAt: 0,
+  endedRole: '', endedUntil: 0, // just stopped here: ignore its late "alive" echoes until then (performance.now())
+  slotsReset: Promise.resolve(),
 };
 const video = $('video');
 const canvas = document.createElement('canvas');
@@ -348,7 +388,7 @@ async function streamLoop(run) {
   }
 }
 function startStreaming() {
-  cam.streaming = true; cam.frames = 0; cam.beatAt = -Infinity; cam.directRetryAt = 0;
+  cam.streaming = true; cam.endedRole = ''; cam.frames = 0; cam.beatAt = -Infinity; cam.directRetryAt = 0;
   $('streamBtn').textContent = 'Stop streaming'; $('streamBtn').classList.add('is-live');
   $('recBadge').hidden = false;
   streamLoop(++cam.run);
@@ -359,7 +399,9 @@ function stopStreaming() {
   $('streamBtn').textContent = 'Start streaming'; $('streamBtn').classList.remove('is-live');
   $('recBadge').hidden = true;
   $('sStatus').textContent = cam.stream ? 'Camera open' : 'Idle';
+  cam.endedRole = cam.role; cam.endedUntil = performance.now() + BEAT_EVERY;
   beat(cam.role, false);
+  if (cam.role === 'slots') slotCameraStopped(); // the gate cameras say nothing about the bays
 }
 function setDirectState(text) { $('directState').textContent = text; }
 function applyDirectUrl(text) {
@@ -707,6 +749,7 @@ function wire() {
   $('signOut').addEventListener('click', async () => {
     stopStreaming();
     if (S.preview) { sessionStorage.removeItem(PREVIEW_KEY); location.replace('login.html'); return; }
+    await Promise.race([Promise.allSettled([cam.beats, cam.slotsReset]), sleep(2000)]); // these need the session
     await S.db.auth.signOut();
     location.replace('login.html');
   });

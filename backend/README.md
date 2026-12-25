@@ -101,7 +101,8 @@ Examples:
 
 Two roles may use the same index; they share one camera. For local cameras the backend writes
 `camera_heartbeats` itself (`webcam` for 0, `usb` for 1). For `mobile` the phone writes its own heartbeat,
-so a phone that stops streaming goes stale and customers see `unknown`, never an old `available`.
+so a phone that stops streaming goes stale and customers see `unknown`, never an old `available`. When the slots worker
+sees a live slot camera go silent for over 10 s, it also sets the stored bays to `unknown`, once.
 
 ## 4. Test an image without a camera
 

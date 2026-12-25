@@ -5,6 +5,7 @@ No models and no Supabase: detectors are stubbed and HTTP goes to an in-memory t
 
 import threading
 import time
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -48,10 +49,15 @@ class Phone:
 
     def __init__(self, live=True, frame=None, age=0.0):
         self.live, self.frame, self.age, self.beats_read, self.downloads = live, frame, age, 0, 0
+        self.silent_for = 0.0  # seconds since the last heartbeat
+        self.lookup_error = None
 
     def camera_heartbeat(self, role):
         self.beats_read += 1
-        return {"is_active": self.live, "last_seen_at": rules.to_utc_iso(rules.utc_now())}
+        if self.lookup_error:
+            raise self.lookup_error
+        seen = rules.utc_now() - timedelta(seconds=self.silent_for)
+        return {"is_active": self.live, "last_seen_at": rules.to_utc_iso(seen)}
 
     def fetch_live_frame(self, role, etag=None):
         self.downloads += 1
@@ -141,7 +147,14 @@ def test_a_push_wakes_a_waiting_worker_at_once(monkeypatch):
 class SlotStore(Phone):
     def __init__(self):
         super().__init__(live=False)
-        self.writes = []
+        self.writes, self.resets, self.unknown = [], [], set()
+
+    def unknown_slots(self):
+        return set(self.unknown)
+
+    def reset_slots(self, beat):
+        self.resets.append(beat["is_active"])
+        return ["A1", "A2"]
 
     def slot_polygons(self):
         return {"A1": [[0, 0], [0.5, 0], [0.5, 1], [0, 1]], "A2": [[0.5, 0], [1, 0], [1, 1], [0.5, 1]]}
@@ -173,6 +186,117 @@ def test_slots_worker_writes_changed_bays_once_and_together(monkeypatch):
     assert not worker.is_alive()
     assert store.writes == [{"A1": "available", "A2": "available"}, {"A1": "occupied"}]
     assert vision.STATUS["slots"]["via"] == "direct"
+
+
+# ----------------------------------------- slot camera goes offline ----
+class Bench:
+    """The slots worker's loop body, stepped by hand: no thread, no model; every bay is seen as free."""
+
+    def __init__(self, monkeypatch, spec="mobile", **store):
+        monkeypatch.setattr(vision.FrameSource, "HEARTBEAT_POLL", 0.0)
+        monkeypatch.setattr(vision.FrameSource, "QUIET", 0.0)
+        monkeypatch.setattr(vision.SlotDetector, "raw_occupancy",
+                            lambda self, frame: dict.fromkeys(self.polygons, False))
+        vision._status("slots", frames=0)
+        self.store = SlotStore()
+        vars(self.store).update(store)
+        self.source = vision.FrameSource("slots", spec, self.store)
+        self.detector = vision.SlotDetector(self.store.slot_polygons())
+        self.written, self.clock, self.now = {}, {"frame": 0.0}, 0.0
+
+    def step(self, times=1):
+        for _ in range(times):
+            self.now += 0.5
+            vision._slots_step(self.store, self.source, self.detector, SimpleNamespace(frame_seen=lambda: None),
+                               self.written, self.clock, self.now)
+
+    def stream(self, monkeypatch, level=0):
+        """Four pushed frames (enough to call a bay free), then the pushes stop."""
+        monkeypatch.setattr(vision.DirectFrames, "ACTIVE", 60.0)
+        for i in range(4):
+            vision.DIRECT.put("slots", jpeg(level + 10 * i))
+            self.step()
+        monkeypatch.setattr(vision.DirectFrames, "ACTIVE", -1.0)
+
+
+FREE = {"A1": "available", "A2": "available"}
+
+
+def test_silent_slot_camera_resets_the_bays_exactly_once_and_again_next_time(monkeypatch):
+    bench = Bench(monkeypatch, live=True)
+    bench.stream(monkeypatch)
+    bench.step(3)
+    assert bench.store.writes == [FREE] and bench.store.resets == []  # heartbeat still fresh
+    bench.store.silent_for = 11.0
+    bench.step(5)
+    assert bench.store.resets == [True] and bench.written == {}
+    bench.store.silent_for = 0.0
+    bench.stream(monkeypatch, level=100)
+    assert bench.store.writes == [FREE, FREE]  # back again: every bay is written again
+    bench.store.silent_for = 11.0
+    bench.step(5)
+    assert bench.store.resets == [True, True]
+
+
+def test_pressing_stop_is_noticed_as_a_stop(monkeypatch):
+    bench = Bench(monkeypatch, live=True)
+    bench.stream(monkeypatch)
+    bench.store.live = False
+    bench.step(5)
+    assert bench.store.resets == [False] and bench.written == {}
+
+
+def test_a_camera_that_was_never_live_resets_nothing(monkeypatch):
+    # Bays set by hand while testing without a camera survive a backend restart.
+    bench = Bench(monkeypatch, live=True, silent_for=500.0)
+    bench.step(5)
+    assert bench.store.beats_read and bench.store.resets == []
+
+
+def test_a_failed_heartbeat_lookup_is_not_an_offline_camera(monkeypatch):
+    bench = Bench(monkeypatch, live=True)
+    bench.stream(monkeypatch)
+    bench.store.lookup_error = httpx.ConnectError("offline")
+    bench.step(5)
+    assert bench.store.resets == [] and bench.written == FREE
+
+
+def test_a_failed_reset_is_tried_again(monkeypatch):
+    bench = Bench(monkeypatch, live=True)
+    bench.stream(monkeypatch)
+    bench.store.silent_for = 11.0
+    works = bench.store.reset_slots
+    bench.store.reset_slots = lambda beat: (_ for _ in ()).throw(httpx.ConnectError("offline"))
+    with pytest.raises(httpx.ConnectError):
+        bench.step()
+    bench.store.reset_slots = works
+    bench.step(3)
+    assert bench.store.resets == [True]
+
+
+def test_unplugged_webcam_resets_the_bays_once(monkeypatch):
+    camera = SimpleNamespace(latest=lambda: (picture(), camera.seq), seq=0)
+    monkeypatch.setattr(vision._LocalCamera, "get", lambda index: camera)
+    bench = Bench(monkeypatch, spec="1", live=True)
+    for camera.seq in range(1, 5):
+        bench.step()
+    bench.store.silent_for = 11.0
+    bench.step()
+    assert bench.store.writes == [FREE] and bench.store.resets == []  # the last frame is only just gone
+    bench.source._frame_at -= 11.0
+    bench.step(5)
+    assert bench.store.resets == [True]
+
+
+def test_quick_stop_and_start_writes_the_bays_again():
+    # The dashboard reset the bays, but the camera was back before the worker saw it go.
+    store, written = SlotStore(), dict(FREE)
+    store.unknown = {"A1"}
+    seen = vision._rewrite_unknown(store, written, set())
+    assert written == FREE  # one look proves nothing: a last frame may still be on its way
+    vision._rewrite_unknown(store, written, seen)
+    assert written == {"A2": "available"}
+    assert vision._rewrite_unknown(store, {}, {"A2"}) == set()  # nothing written, nothing to ask
 
 
 def test_thresholds_come_from_the_environment(monkeypatch):
@@ -272,6 +396,48 @@ def test_changed_bays_go_out_in_one_upsert():
     assert calls == [([
         {"id": "A1", "facility_id": "epcet", "row_label": "A", "position": 1, "status": "occupied"},
         {"id": "B2", "facility_id": "epcet", "row_label": "B", "position": 2, "status": "available"}], "id")]
+
+
+class SlotsTable:
+    """Records one PostgREST request; answers with `data`."""
+
+    def __init__(self, data):
+        self.data, self.calls = data, []
+
+    def __getattr__(self, name):
+        def call(*args, **kwargs):
+            self.calls.append((name, *args))
+            return SimpleNamespace(data=self.data) if name == "execute" else self
+        return call
+
+
+def reset(beat, written_at=None):
+    """The filters of the one request reset_slots() sends (None: no request)."""
+    table = SlotsTable([{"id": "B1", "updated_at": written_at}, {"id": "A1"}])
+    store = ParkingStore(client=SimpleNamespace(table=lambda name: table), facility_id="epcet")
+    if written_at:
+        store._slot_place = {"B1": {"id": "B1"}}
+        store.set_slot_statuses({"B1": "occupied"})
+        table.calls.clear()
+    bays = store.reset_slots(beat)
+    if not table.calls:
+        return None
+    assert bays == ["A1", "B1"] and [c[0] for c in table.calls].count("execute") == 1
+    assert table.calls[:3] == [("update", {"status": "unknown"}), ("eq", "facility_id", "epcet"),
+                               ("neq", "status", "unknown")]
+    return table.calls[3]
+
+
+def test_reset_leaves_bays_set_by_hand_after_the_camera_was_gone():
+    seen = "2026-12-25T08:00:00.5+00:00"
+    silent, stopped = ({"is_active": active, "last_seen_at": seen} for active in (True, False))
+    assert reset(silent) == ("lte", "updated_at", "2026-12-25T08:00:10.500000+00:00")
+    # Stopped by hand: the dashboard did the reset. Only our own late write is taken back.
+    assert reset(stopped) is None
+    late = "2026-12-25T08:00:01.250000+00:00"
+    assert reset(stopped, written_at=late) == ("lte", "updated_at", late)
+    later = "2026-12-25T08:00:30+00:00"  # frames kept coming although the heartbeats failed
+    assert reset(silent, written_at=later) == ("lte", "updated_at", later)
 
 
 @pytest.mark.parametrize(("status", "user", "allowed"), [

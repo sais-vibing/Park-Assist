@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -80,6 +80,7 @@ class ParkingStore:
         self._http: httpx.Client | None = None
         self._http_lock = threading.Lock()
         self._slot_place: dict[str, dict] = {}  # slot id -> its fixed columns, needed by the batched upsert
+        self._slots_written_at: datetime | None = None  # database clock of our newest status write
         self._operators: OrderedDict[str, tuple[bool, float]] = OrderedDict()  # token hash -> (allowed, until)
 
     # ---------------------------------------------------------- health ----
@@ -222,7 +223,32 @@ class ParkingStore:
         rows = [{**self._slot_place[slot_id], "status": status}
                 for slot_id, status in statuses.items() if slot_id in self._slot_place]
         if rows:
-            self.client.table("slots").upsert(rows, on_conflict="id").execute()
+            saved = self.client.table("slots").upsert(rows, on_conflict="id").execute()
+            stamps = [rules.as_utc(r["updated_at"]) for r in getattr(saved, "data", None) or [] if r.get("updated_at")]
+            self._slots_written_at = max(stamps, default=self._slots_written_at)
+
+    def reset_slots(self, beat: dict) -> list[str]:
+        """The slot camera went offline: set its bays to 'unknown' in ONE request. Returns the bays that changed.
+
+        `beat` is the camera's last heartbeat row. A bay written AFTER the camera was gone was set by hand in the
+        admin dashboard and stays. All times compared here are stamped by the database, never by a device:
+          silent   -> everything up to 10 s after its last heartbeat, the moment it counted as offline;
+          stopped  -> the dashboard has already reset the bays, so only up to our own last write, which may have
+                      landed just after that (a frame was still being analysed).
+        """
+        until = [self._slots_written_at] if self._slots_written_at else []
+        if beat.get("is_active") and beat.get("last_seen_at"):
+            until.append(rules.as_utc(beat["last_seen_at"]) + timedelta(seconds=rules.HEARTBEAT_MAX_AGE_SECONDS))
+        if not until:
+            return []
+        res = (self.client.table("slots").update({"status": "unknown"}).eq("facility_id", self.facility_id)
+               .neq("status", "unknown").lte("updated_at", rules.to_utc_iso(max(until))).execute())
+        return sorted(r["id"] for r in res.data)
+
+    def unknown_slots(self) -> set[str]:
+        res = (self.client.table("slots").select("id").eq("facility_id", self.facility_id)
+               .eq("status", "unknown").execute())
+        return {r["id"] for r in res.data}
 
     def heartbeat(self, role: str, source_type: str, active: bool = True) -> None:
         """Mark a LOCAL camera alive (or off). last_seen_at is stamped by the database trigger.

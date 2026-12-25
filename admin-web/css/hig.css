@@ -60,6 +60,7 @@ p { text-wrap: pretty; }
 .stats .counter { display: flex; flex-direction: column; justify-content: space-between; gap: var(--s2); padding: var(--s2) var(--s3) var(--s3); min-height: 128px; }
 .stats .counter span { font-size: 12px; letter-spacing: .1em; }
 .stats .counter b { font-size: clamp(44px, 4.4vw, 60px); line-height: .9; }
+.counter b.none { color: var(--blocked); } /* the dash shown while no bay is known */
 
 /* Bento: Slots + Review queue, then Cameras + Entrance QR. Rows stretch, so no dead voids. */
 .bento { display: grid; gap: var(--s2); grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-areas: "slots slots queue" "cams qr qr"; align-items: stretch; }

@@ -186,6 +186,9 @@ class FrameSource:
         self._pushed = 0  # number of the last pushed frame we used
         self._live = False
         self._hb_due = 0.0  # time.monotonic() of the next heartbeat lookup
+        self._was_live = False  # a sign of life since the start, or since the last went_offline() was handled
+        self._beat: dict | None = None  # the heartbeat row last read; None when the lookup failed
+        self._frame_at = 0.0  # time.monotonic() of the last local frame
         self._etag = None  # of the Storage frame we already have
         self._looks: list[Future] = []  # Storage requests under way, oldest first
         self._look_due = 0.0
@@ -213,6 +216,7 @@ class FrameSource:
         if frame is None or seq == self._last_seq:
             return None
         self._last_seq = seq
+        self._was_live, self._frame_at = True, time.monotonic()
         return frame.copy()
 
     def _phone(self, state: str, detail: str) -> None:
@@ -223,6 +227,7 @@ class FrameSource:
     def _read_mobile(self):
         pushed = DIRECT.newest(self.role)
         if pushed is not None:
+            self._was_live, self._beat = True, None  # pushes prove life; an older heartbeat row does not count
             if pushed.number == self._pushed:
                 return None
             self._pushed = pushed.number
@@ -275,10 +280,11 @@ class FrameSource:
         try:
             beat = self.store.camera_heartbeat(self.role)
         except Exception as err:  # noqa: BLE001 - network hiccup: treat as "not live"
-            self._live, self._hb_due = False, now + self.HEARTBEAT_POLL
+            self._live, self._beat, self._hb_due = False, None, now + self.HEARTBEAT_POLL
             self._phone("error", f"cannot read camera_heartbeats: {err}")
             return False
-        self._live = rules.heartbeat_is_fresh(beat)
+        self._live, self._beat = rules.heartbeat_is_fresh(beat), beat
+        self._was_live = self._was_live or self._live
         self._hb_due = now + (self.QUIET if self._live else self.HEARTBEAT_POLL)
         if not self._live:
             beat = beat or {}
@@ -286,6 +292,27 @@ class FrameSource:
                                    f"Start streaming (heartbeat active={bool(beat.get('is_active'))}, "
                                    f"last seen {beat.get('last_seen_at') or 'never'})")
         return self._live
+
+    def went_offline(self) -> dict | None:
+        """The heartbeat row of a camera that WAS live and is now stopped or silent for over 10 s, else None.
+
+        A failed lookup proves nothing, so it gives None. Keeps answering until offline_handled(), but for a
+        phone only once per heartbeat lookup, so a failing database is not asked in a tight loop.
+        """
+        if not self._was_live:
+            return None
+        if self.is_mobile:
+            if self._live:
+                return None
+            beat, self._beat = self._beat, None
+            return beat
+        if time.monotonic() - self._frame_at <= rules.HEARTBEAT_MAX_AGE_SECONDS:
+            return None
+        beat = self.store.camera_heartbeat(self.role)
+        return None if rules.heartbeat_is_fresh(beat) else beat
+
+    def offline_handled(self) -> None:
+        self._was_live = False
 
     def _new_picture(self, data: bytes, via: str):
         digest = hashlib.md5(data).hexdigest()  # noqa: S324 - change detection, not security
@@ -1290,7 +1317,7 @@ def run_slots(store, stop: threading.Event, period: float = 0.35) -> None:
     _status("slots", state="running")
     street_model = MODEL_INFO.get("slot_detector") or MODEL_INFO.get("detector")
     log("slots", f"ready: {len(detector.polygons)} bay polygons, {street_model} + {MODEL_INFO.get('overhead')}")
-    chores = threading.Thread(target=_slot_chores, args=(store, source, detector, stop), name="slots-chores")
+    chores = threading.Thread(target=_slot_chores, args=(store, source, detector, written, stop), name="slots-chores")
     chores.start()
     while not stop.is_set():
         started = time.time()
@@ -1305,21 +1332,38 @@ def run_slots(store, stop: threading.Event, period: float = 0.35) -> None:
 
 
 POLYGON_POLL = 10.0  # seconds between looks for polygons re-saved in the admin editor
+UNKNOWN_POLL = 3.0  # seconds between looks for bays that were reset to 'unknown' behind our back
 NETWORK_GRACE = 8.0  # seconds a last request may still take when the backend stops
 
 
-def _slot_chores(store, source: FrameSource, detector: SlotDetector, stop: threading.Event) -> None:
+def _slot_chores(store, source: FrameSource, detector: SlotDetector, written: dict, stop: threading.Event) -> None:
     """Slow, rare lookups on their own thread. In the frame loop they cost every second frame ~0.3 s."""
     state: dict = {}
     polygons_due = time.monotonic() + POLYGON_POLL
+    unknown_due, unknown = 0.0, set()
     while not stop.wait(DETECT_POLL):
         try:
             handle_detect_request(store, detector, source.own_frame, state)
             if time.monotonic() >= polygons_due:
                 polygons_due = time.monotonic() + POLYGON_POLL
                 detector.set_polygons(store.slot_polygons())
+            if time.monotonic() >= unknown_due:
+                unknown_due = time.monotonic() + UNKNOWN_POLL
+                unknown = _rewrite_unknown(store, written, unknown)
         except Exception as err:  # noqa: BLE001 - network blip: next round
             _report_error("slots", err)
+
+
+def _rewrite_unknown(store, written: dict, before: set[str]) -> set[str]:
+    """Stop and Start within a few seconds: the dashboard reset the bays, but we never saw the camera go.
+
+    Forgetting what we wrote makes the next frame write those bays again. Only bays that were 'unknown' in two
+    looks in a row: right after a Stop one last frame may still be on its way and must not undo the reset.
+    """
+    unknown = store.unknown_slots() if written else set()
+    for bay in unknown & before:
+        written.pop(bay, None)
+    return unknown
 
 
 def _drop_stale_detect_request(store) -> None:
@@ -1342,6 +1386,9 @@ def _slots_step(store, source: FrameSource, detector: SlotDetector, beats: Heart
         if now - clock["frame"] > NO_FRAME_RESET:
             detector.debouncer.reset()  # camera quiet: old evidence may be stale
             written.clear()
+        beat = source.went_offline()
+        if beat is not None:
+            _slot_camera_gone(store, source, detector, beat, written)
         return
     clock["frame"] = now
     beats.frame_seen()
@@ -1359,6 +1406,16 @@ def _slots_step(store, source: FrameSource, detector: SlotDetector, beats: Heart
         log("slots", f"{_frame_label(frame, source)} | {len(vehicles)} vehicles ({describe_vehicles(vehicles)})"
                      f" | in bays: {inside} | {describe_timings(timings)} | saved: {' '.join(changed) or 'no change'}")
     _status("slots", error=None)
+
+
+def _slot_camera_gone(store, source: FrameSource, detector: SlotDetector, beat: dict, written: dict) -> None:
+    """Live -> offline: the stored bays are old news, so set them to 'unknown', once (retried if it fails)."""
+    detector.debouncer.reset()
+    written.clear()
+    bays = store.reset_slots(beat)
+    source.offline_handled()
+    why = "silent for over 10 s" if beat.get("is_active") else "stopped"
+    log("slots", f"camera {why}: {' '.join(bays) or 'no bay'} -> unknown")
 
 
 def run_gate(role: str, store, stop: threading.Event, period: float = 0.25) -> None:
