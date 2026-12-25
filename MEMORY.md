@@ -18,7 +18,7 @@ Updated 2026-12-25. Rules and architecture: `CLAUDE.md`. Public overview and set
   bay depths, not box heights: on the low garage camera the old band put the cars in 02/04 into 03/05 and lost 10. The
   live detector is now exact on all 5 local photos (50/50 bays, 0 false positives, ~35 ms/frame). 67/67 pytest, ruff clean.
   `backend/scripts/train_slot_detector.py` builds `data/train_mall/`, trains `models/slot_mall_exp.pt` (15 CPU epochs) and
-  prints the benchmark: 4/5 photos alone (blind to straight-down cars), 5/5 with OBB. No gain, so it is NOT the default;
+  prints the benchmark: 4/5 photos alone (misses straight-down cars, like plain `yolo26n`), 5/5 with OBB. No gain, so it is NOT the default;
   opt in for the slot camera only with `SLOT_WEIGHTS=slot_mall_exp.pt` in `backend/.env`.
 - NOT yet verified on a real phone or against the live Supabase project (see Next).
 

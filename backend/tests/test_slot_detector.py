@@ -17,6 +17,13 @@ from scripts import train_slot_detector as lab
 W, H = 1000, 600
 
 
+@pytest.fixture(autouse=True)
+def default_slot_model(monkeypatch):
+    """Always test the default detector, whatever SLOT_WEIGHTS says in backend/.env or an earlier test loaded."""
+    monkeypatch.delenv("SLOT_WEIGHTS", raising=False)
+    monkeypatch.setattr(vision, "_slot_yolo", None)
+
+
 def rect(x0, y0, x1, y1):
     """A bay polygon in 0..1 coordinates from pixel corners (TL, TR, BR, BL)."""
     return [[x0 / W, y0 / H], [x1 / W, y0 / H], [x1 / W, y1 / H], [x0 / W, y1 / H]]
@@ -212,7 +219,6 @@ def test_augmented_labels_stay_inside_the_picture():
 
 def test_slot_weights_is_opt_in_and_a_wrong_name_is_an_error(monkeypatch):
     monkeypatch.setattr(vision, "load_yolo", lambda: "live model")
-    monkeypatch.delenv("SLOT_WEIGHTS", raising=False)
     assert vision.load_slot_yolo() == "live model"
     monkeypatch.setenv("SLOT_WEIGHTS", "does_not_exist.pt")
     with pytest.raises(RuntimeError, match=r"does_not_exist\.pt was not found"):

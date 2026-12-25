@@ -167,7 +167,7 @@ Add `prepare`, `train` or `benchmark` to run one step. Everything it writes is g
 | Detector | Exact photos | Bays right | False positives | CPU per frame |
 |---|---|---|---|---|
 | Live `SlotDetector` (`yolo26n` + `yolo26n-obb`) | 5 / 5 | 50 / 50 | 0 | about 35 ms |
-| `slot_mall_exp` alone | 4 / 5 (misses all 3 cars seen from straight above) | 47 / 50 | 0 | about 23 ms |
+| `slot_mall_exp` alone | 4 / 5 (misses all 3 cars seen from straight above, as plain `yolo26n` alone does) | 47 / 50 | 0 | about 23 ms |
 | `slot_mall_exp` + `yolo26n-obb` | 5 / 5 | 50 / 50 | 0 | about 36 ms |
 
 The mall photos are its training data, so this does not show that it generalizes, and it beats the live detector nowhere.
