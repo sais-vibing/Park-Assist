@@ -81,7 +81,7 @@ shared rule in both, never copy one file over the other. `style.css`, `sound.js`
 ## Tooling rules
 - **Never call Context7** (it hangs). Use Context7-free knowledge or read local code.
 - Git: run from the repository root (or `git -C <repo root>`). Stage explicit paths only.
-- Backend checks: `.venv\Scripts\python -m pytest backend\tests -q` (159 pass) and `.venv\Scripts\ruff check backend`.
+- Backend checks: `.venv\Scripts\python -m pytest backend\tests -q` (171 pass) and `.venv\Scripts\ruff check backend`.
 - Before committing: `git diff --cached --name-only` shows no `.env`, `data/`, `models/`, `docs/references/`;
   grep the staged diff for `service_role`, `sb_secret`, `eyJ` (must find nothing).
 - End commit messages with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
